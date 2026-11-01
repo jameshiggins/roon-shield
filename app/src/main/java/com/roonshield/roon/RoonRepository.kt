@@ -44,7 +44,7 @@ class RoonRepository private constructor(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val prefs = RoonPrefs(context.applicationContext)
     private val core = RoonCore(scope, prefs)
-    private val discovery = SoodDiscovery()
+    private val discovery = SoodDiscovery(context.applicationContext)
 
     private val transportFlow = MutableStateFlow<RoonTransport?>(null)
     private var browse: RoonBrowse? = null
@@ -150,7 +150,9 @@ class RoonRepository private constructor(context: Context) {
     // ---- Connection ----
 
     suspend fun discover(timeoutMs: Long = 3000L): List<DiscoveredCore> {
-        val found = discovery.discover(timeoutMs)
+        // Also query the last-known Core directly, in case the LAN drops multicast and broadcast.
+        val lastHost = runCatching { prefs.getLastCore()?.first }.getOrNull()
+        val found = discovery.discover(timeoutMs, listOfNotNull(lastHost))
         discoveredCores.value = found
         return found
     }
