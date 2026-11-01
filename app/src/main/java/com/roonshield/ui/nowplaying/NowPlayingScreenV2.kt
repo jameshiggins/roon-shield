@@ -35,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,6 +66,8 @@ import com.roonshield.ui.components.onFocusState
 import com.roonshield.ui.theme.RoonAccent
 import com.roonshield.ui.theme.RoonTextPrimary
 import com.roonshield.ui.theme.RoonTextSecondary
+import com.roonshield.wiki.AlbumFacts
+import com.roonshield.wiki.AlbumFactsService
 import kotlinx.coroutines.delay
 
 /**
@@ -204,6 +207,16 @@ fun NowPlayingScreenV2(viewModel: RoonViewModel, modifier: Modifier = Modifier) 
                     lines?.line3?.takeIf { it.isNotEmpty() }?.let {
                         Spacer(Modifier.height(3.dp))
                         Text(it, color = RoonTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
+                    }
+                    // Release date + label (Roon doesn't expose either; looked up per album).
+                    val album = lines?.line3?.takeIf { it.isNotBlank() }
+                    val firstArtist = splitArtists(lines?.line2).firstOrNull()
+                    val facts by produceState<AlbumFacts?>(null, album, firstArtist) {
+                        value = album?.let { AlbumFactsService.albumFacts(it, firstArtist) }
+                    }
+                    facts?.line?.let {
+                        Spacer(Modifier.height(3.dp))
+                        Text(it, color = RoonTextSecondary.copy(alpha = 0.8f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
                     }
                 }
 

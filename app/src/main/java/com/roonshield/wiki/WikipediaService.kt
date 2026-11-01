@@ -13,7 +13,8 @@ import java.util.concurrent.TimeUnit
 
 private const val AREA = "Wiki"
 
-data class WikiEntry(val title: String, val extract: String)
+/** [wikidataId] is the page's linked Wikidata item (e.g. "Q537983"), when it has one. */
+data class WikiEntry(val title: String, val extract: String, val wikidataId: String? = null)
 
 /**
  * Fetches album / artist summaries from Wikipedia for the Now Playing info panel. Roon's public
@@ -129,12 +130,14 @@ object WikipediaService {
         for ((id, page) in pages) {
             if (id == "-1") continue
             val obj = page.jsonObject
-            if (obj["pageprops"]?.jsonObject?.containsKey("disambiguation") == true) continue
+            val props = obj["pageprops"]?.jsonObject
+            if (props?.containsKey("disambiguation") == true) continue
             val title = obj["title"]?.jsonPrimitive?.content ?: continue
             val extract = obj["extract"]?.jsonPrimitive?.content?.trim().orEmpty()
             if (extract.length < 40 || extract.contains("may refer to", ignoreCase = true)) continue
             val rank = obj["index"]?.jsonPrimitive?.content?.toIntOrNull() ?: Int.MAX_VALUE
-            out += rank to WikiEntry(title = title, extract = extract)
+            val wikidataId = props?.get("wikibase_item")?.jsonPrimitive?.content
+            out += rank to WikiEntry(title = title, extract = extract, wikidataId = wikidataId)
         }
         return out.sortedBy { it.first }.map { it.second }
     }

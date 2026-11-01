@@ -138,16 +138,17 @@ private fun MainScaffold(viewModel: RoonViewModel) {
     val listenLaterAvailable by viewModel.listenLaterAvailable.collectAsState()
     val navItems = if (listenLaterAvailable) NAV_ITEMS else NAV_ITEMS.filter { it.id != "listenlater" }
 
-    // Idle screensaver: after 15s of no input the app drops into full-screen Now Playing; any key wakes
-    // it (handled in the Activity) and returns to where you were.
+    // Idle takeover: after 30s of no input while music plays, the app switches to full-screen Now
+    // Playing and stays there. Keys then act on Now Playing as normal (▼ opens the info panel) and
+    // Back returns to where you were. If the music stops before anyone touches the remote, it drops
+    // back on its own. Already on Now Playing → nothing to take over.
     val screensaver by viewModel.screensaver.collectAsState()
     var enteredViaScreensaver by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(screensaver) {
         if (screensaver) {
-            if (selected != "nowplaying") { lastTab = selected; selected = "nowplaying" }
-            enteredViaScreensaver = true
+            if (selected != "nowplaying") { lastTab = selected; selected = "nowplaying"; enteredViaScreensaver = true }
         } else if (enteredViaScreensaver) {
-            if (selected == "nowplaying") selected = lastTab
+            if (selected == "nowplaying" && viewModel.activeZone.value?.isPlaying != true) selected = lastTab
             enteredViaScreensaver = false
         }
     }

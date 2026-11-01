@@ -12,14 +12,14 @@ the separate visualizer app that also lives on the Shield.
 - Shield ("VideoShield"): `192.168.50.195:5555` over wireless adb, wired eth0.
 - Roon Core: ROCK NUC at `192.168.50.118`.
 - adb: `C:\Android\platform-tools\adb.exe`. Android SDK at `C:\Android`.
-- JDK 17: `C:\Program Files\Eclipse Adoptium\jdk-17.0.19.10-hotspot` (set `JAVA_HOME` before gradle).
+- JDK 17: `C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot` (set `JAVA_HOME` before gradle).
 - `local.properties` already points `sdk.dir` at `C:\Android` (gitignored, machine-specific).
 
 ## Build / deploy / test
 
 ```powershell
 # Build only
-$env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-17.0.19.10-hotspot'
+$env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot'
 .\gradlew.bat --no-daemon assembleDebug        # → app\build\outputs\apk\debug\app-debug.apk
 
 # Build + install + launch in one step
