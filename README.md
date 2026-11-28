@@ -10,7 +10,9 @@ the Shield game controller / D-pad. It controls existing Roon output zones via R
 
 - **Discovery & pairing** — finds Roon Cores on the LAN via SOOD; one-time "Enable" in Roon Settings.
   Manual host:port entry fallback. Token persisted for **silent reconnect** on launch.
-- **Home** — quick-access tiles + the Roon browse root, all drillable.
+- **Home** — "Today's Albums": a daily sample drawn only from the local library. Albums that came
+  from a linked streaming service (TIDAL / Qobuz) are excluded; if that list can't be read, Home
+  shows a message instead of a sample that might include them.
 - **Browse everything** — Albums, Artists, Genres, Composers, Playlists, Live Radio, plus the generic
   Browse tree — through one unified browser with grid / circular / color-tile / list layouts and
   album/artist/playlist **detail** pages (header art, Play actions, track lists).

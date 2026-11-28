@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import com.roonshield.roon.BrowseHeuristics
 import com.roonshield.roon.BrowsePage
 import com.roonshield.roon.BrowseSession
+import com.roonshield.roon.StreamingAlbums
 import com.roonshield.roon.albumKey
 import com.roonshield.roon.model.BrowseItem
 import com.roonshield.ui.RoonViewModel
@@ -131,7 +132,7 @@ fun LibraryBrowser(
             }
             home = session.open(key)
         }
-        stack.add(if (randomSample) buildRandomSample(session, home, viewModel.streamingAlbumKeys(), sampleSize) else home)
+        stack.add(if (randomSample) buildRandomSample(session, home, viewModel.streamingAlbums(), sampleSize) else home)
         loading = false
     }
     LaunchedEffect(toast) { if (toast != null) { delay(2200); toast = null } }
@@ -309,19 +310,29 @@ fun LibraryBrowser(
 /** Build the "today's albums" page: windows pulled from random offsets across the level, deduped
  *  and shuffled, excluding streaming-service library albums so only the local library shows.
  *  Seeded by the calendar day, so the selection is the same all day (and across reconnects) and
- *  rolls over to a fresh one each morning. */
-private suspend fun buildRandomSample(session: BrowseSession, home: BrowsePage, excluded: Set<String>, sampleSize: Int): BrowsePage {
-    fun keep(item: BrowseItem) = excluded.isEmpty() || albumKey(item) !in excluded
-    val total = home.list?.count ?: home.items.size
-    if (total <= sampleSize) {
-        val items = home.items.filter(::keep)
-        return BrowsePage(list = home.list?.copy(count = items.size), items = items, level = 0)
+ *  rolls over to a fresh one each morning.
+ *
+ *  Local-only is a hard rule here: if the streaming albums could not be read in full, the page
+ *  says so instead of showing a sample that might include them. */
+private suspend fun buildRandomSample(session: BrowseSession, home: BrowsePage, streaming: StreamingAlbums, sampleSize: Int): BrowsePage {
+    if (!streaming.complete) {
+        return BrowsePage(message = "Can't pick today's local albums yet: ${streaming.problem ?: "the streaming library couldn't be read"}. Leave Home and come back to try again.")
     }
+    val excluded = streaming.keys
+    fun keep(item: BrowseItem) = albumKey(item) !in excluded
+    fun pageOf(items: List<BrowseItem>) =
+        if (items.isEmpty()) BrowsePage(message = "No local albums found in the Roon library.")
+        else BrowsePage(list = home.list?.copy(count = items.size), items = items, level = 0)
+    if (home.items.isEmpty()) return home // nothing loaded: keep Roon's own message
+    val total = home.list?.count ?: home.items.size
     val rnd = kotlin.random.Random(LocalDate.now().toEpochDay())
+    // Small library, already fully loaded: filter it directly.
+    if (total <= home.items.size) return pageOf(home.items.filter(::keep).shuffled(rnd).take(sampleSize))
     val windowSize = 6
     val collected = LinkedHashMap<String, BrowseItem>()
     var tries = 0
-    val maxTries = (sampleSize / windowSize * 4).coerceAtLeast(20) // headroom for excluded/duplicate picks
+    // Generous headroom: in a library that is mostly streaming, most picks get thrown away.
+    val maxTries = (sampleSize / windowSize * 12).coerceAtLeast(40)
     while (collected.size < sampleSize && tries < maxTries) {
         tries++
         val off = rnd.nextInt(0, (total - windowSize).coerceAtLeast(1))
@@ -330,9 +341,7 @@ private suspend fun buildRandomSample(session: BrowseSession, home: BrowsePage, 
             if (item.itemKey != null && keep(item)) collected[albumKey(item)] = item
         }
     }
-    if (collected.isEmpty()) return home
-    val items = collected.values.toList().shuffled(rnd).take(sampleSize)
-    return BrowsePage(list = home.list?.copy(count = items.size), items = items, level = 0)
+    return pageOf(collected.values.toList().shuffled(rnd).take(sampleSize))
 }
 
 /** While music is playing, the only allowed actions are the non-interrupting ones. */

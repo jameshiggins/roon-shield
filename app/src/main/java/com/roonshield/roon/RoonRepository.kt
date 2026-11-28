@@ -294,19 +294,21 @@ class RoonRepository private constructor(context: Context) {
 
     // ---- Local-library filter ----
 
-    /** Normalized "title|artist" keys of albums that came from a linked streaming service's library
-     *  (TIDAL / Qobuz). Cached per pairing. Empty when no streaming service is linked. */
-    @Volatile private var streamingAlbums: Pair<Int, Set<String>>? = null
+    /** Albums that came from a linked streaming service's library (TIDAL / Qobuz), cached per
+     *  pairing. Only a complete read is cached, so a failed one is retried on the next call. */
+    @Volatile private var streamingAlbumsCache: Pair<Int, StreamingAlbums>? = null
 
-    suspend fun streamingAlbumKeys(): Set<String> {
+    suspend fun streamingAlbums(): StreamingAlbums {
         val epoch = _pairingEpoch.value
-        streamingAlbums?.let { (e, keys) -> if (e == epoch) return keys }
-        val keys = runCatching { StreamingLibraryProbe(this).collect() }
+        streamingAlbumsCache?.let { (e, cached) -> if (e == epoch) return cached }
+        val result = runCatching { StreamingLibraryProbe(this).collect() }
             .onFailure { RoonLog.w("Repo", "streaming-library probe failed: ${it.message}") }
-            .getOrDefault(emptySet())
-        streamingAlbums = epoch to keys
-        return keys
+            .getOrElse { StreamingAlbums(emptySet(), complete = false, problem = "couldn't reach the Roon Core") }
+        if (result.complete) streamingAlbumsCache = epoch to result
+        return result
     }
+
+    suspend fun streamingAlbumKeys(): Set<String> = streamingAlbums().keys
 
     /** True once a Core is paired and browse/transport services are live. */
     val isReady: Boolean get() = browse != null
