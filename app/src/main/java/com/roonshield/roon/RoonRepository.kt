@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -64,6 +65,8 @@ class RoonRepository private constructor(context: Context) {
 
     val zones: StateFlow<List<Zone>> = transportFlow
         .flatMapLatest { it?.subscribeZones() ?: flowOf(emptyList()) }
+        // System Output is never a playback target, so it is not offered or tracked at all.
+        .map { ZoneTargeting.selectable(it) }
         .onEach { reconcileActiveZone(it) }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
@@ -185,13 +188,11 @@ class RoonRepository private constructor(context: Context) {
 
     private fun reconcileActiveZone(list: List<Zone>) {
         val current = _activeZoneId.value
-        if (current != null && list.any { it.zoneId == current }) return
-        val restored = preferredZoneId?.let { pref -> list.firstOrNull { it.zoneId == pref } }
-        val fallback = restored
-            ?: list.firstOrNull { it.isPlaying }
-            ?: list.firstOrNull()
-        RoonLog.d("Repo", "active zone -> ${fallback?.displayName} (${fallback?.zoneId}) artistImages=${fallback?.nowPlaying?.artistImageKeys?.size ?: 0}")
-        _activeZoneId.value = fallback?.zoneId
+        val picked = ZoneTargeting.pick(list, current, preferredZoneId)
+        if (picked == current) return
+        val zone = list.firstOrNull { it.zoneId == picked }
+        RoonLog.d("Repo", "active zone -> ${zone?.displayName} (${zone?.zoneId}) artistImages=${zone?.nowPlaying?.artistImageKeys?.size ?: 0}")
+        _activeZoneId.value = picked
     }
 
     // ---- Transport controls (target the active zone) ----
