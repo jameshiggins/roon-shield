@@ -182,6 +182,7 @@ class RoonViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Local-library filter ----
     suspend fun streamingAlbumKeys(): Set<String> = repo.streamingAlbumKeys()
+    suspend fun streamingAlbums() = repo.streamingAlbums()
 
     companion object {
         /** Idle time with no input before the now-playing screensaver appears (playing only). */
