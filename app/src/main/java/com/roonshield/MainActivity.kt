@@ -14,7 +14,6 @@ import com.roonshield.ui.theme.RoonShieldTheme
 class MainActivity : ComponentActivity() {
 
     private val viewModel: RoonViewModel by viewModels()
-    private var consumeUpKeyCode: Int? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,19 +48,10 @@ class MainActivity : ComponentActivity() {
         viewModel.cancelIdle()
     }
 
-    /** Any input resets the idle timer. While the screensaver is up, the first key wakes it and is
-     *  consumed (so it doesn't also navigate), matching standard screensaver behaviour. */
+    /** Any input resets the idle timer (and ends the idle Now Playing takeover). Keys are never
+     *  swallowed as a "wake": the takeover is a real Now Playing screen, so ▼ must open the info
+     *  panel there like it always does, not bounce back to the previous tab. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (viewModel.screensaver.value) {
-            if (event.action == KeyEvent.ACTION_DOWN) consumeUpKeyCode = event.keyCode
-            viewModel.onUserInteraction()
-            return true
-        }
-        if (event.action == KeyEvent.ACTION_UP && event.keyCode == consumeUpKeyCode) {
-            consumeUpKeyCode = null
-            viewModel.onUserInteraction()
-            return true
-        }
         viewModel.onUserInteraction()
         return super.dispatchKeyEvent(event)
     }

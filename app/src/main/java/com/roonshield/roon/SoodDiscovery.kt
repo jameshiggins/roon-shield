@@ -1,11 +1,15 @@
 package com.roonshield.roon
 
+import android.content.Context
+import android.net.wifi.WifiManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import java.util.UUID
@@ -20,29 +24,39 @@ data class DiscoveredCore(
 )
 
 /**
- * SOOD is Roon's UDP multicast discovery protocol. We multicast a `Query` for the well-known
+ * SOOD is Roon's UDP multicast discovery protocol. We send a `Query` for the well-known
  * Roon Core service id; Cores reply (unicast) with a `Response` carrying `unique_id` and
  * `http_port`. The WebSocket API is then reachable at `ws://<host>:<http_port>/api`.
+ *
+ * Like Roon's own node-sood, the query goes to the multicast group *and* to every interface's
+ * broadcast address, since many routers/switches (IGMP snooping) silently drop the multicast.
+ * Optional [discover] `unicastHosts` (e.g. the last-known Core) are queried directly as well.
  */
-class SoodDiscovery {
+class SoodDiscovery(private val context: Context? = null) {
 
-    suspend fun discover(timeoutMs: Long = 3000L): List<DiscoveredCore> = withContext(Dispatchers.IO) {
+    suspend fun discover(
+        timeoutMs: Long = 3000L,
+        unicastHosts: List<String> = emptyList(),
+    ): List<DiscoveredCore> = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
         RoonLog.d(AREA, "discover() start, window=${timeoutMs}ms")
         val results = LinkedHashMap<String, DiscoveredCore>()
-        val group = InetAddress.getByName(MULTICAST_GROUP)
+        val lock = acquireMulticastLock()
         try {
             DatagramSocket().use { socket ->
                 socket.broadcast = true
                 socket.soTimeout = RECV_POLL_MS
                 val query = encodeQuery()
+                val targets = queryTargets(unicastHosts)
                 // Send a couple of times to survive packet loss.
                 repeat(2) {
-                    runCatching {
-                        socket.send(DatagramPacket(query, query.size, group, SOOD_PORT))
-                    }.onFailure { RoonLog.w(AREA, "query send failed: ${it.message}") }
+                    for (target in targets) {
+                        runCatching {
+                            socket.send(DatagramPacket(query, query.size, target, SOOD_PORT))
+                        }.onFailure { RoonLog.w(AREA, "query send to ${target.hostAddress} failed: ${it.message}") }
+                    }
                 }
-                RoonLog.v(AREA, "SOOD query sent to $MULTICAST_GROUP:$SOOD_PORT (${query.size} bytes)")
+                RoonLog.v(AREA, "SOOD query sent to ${targets.joinToString { it.hostAddress ?: "?" }} :$SOOD_PORT (${query.size} bytes)")
                 var packets = 0
                 val deadline = System.currentTimeMillis() + timeoutMs
                 val buf = ByteArray(2048)
@@ -70,9 +84,40 @@ class SoodDiscovery {
             }
         } catch (e: Exception) {
             RoonLog.e(AREA, "discover() failed: ${e.message}", e)
+        } finally {
+            runCatching { lock?.release() }
         }
         results.values.toList()
     }
+
+    /** Multicast group, limited broadcast, each up IPv4 interface's subnet broadcast, then any
+     *  explicit unicast hosts — de-duplicated, in that order. */
+    private fun queryTargets(unicastHosts: List<String>): List<InetAddress> {
+        val targets = LinkedHashSet<InetAddress>()
+        targets += InetAddress.getByName(MULTICAST_GROUP)
+        targets += InetAddress.getByName("255.255.255.255")
+        runCatching {
+            for (nif in NetworkInterface.getNetworkInterfaces()) {
+                if (!nif.isUp || nif.isLoopback) continue
+                nif.interfaceAddresses.mapNotNullTo(targets) { it.broadcast as? Inet4Address }
+            }
+        }.onFailure { RoonLog.w(AREA, "interface enumeration failed: ${it.message}") }
+        for (host in unicastHosts) {
+            runCatching { targets += InetAddress.getByName(host) }
+                .onFailure { RoonLog.w(AREA, "bad unicast host '$host': ${it.message}") }
+        }
+        return targets.toList()
+    }
+
+    /** Without this, Android's Wi-Fi driver may filter multicast/broadcast frames. No-op on
+     *  Ethernet or without a Context (unit tests). */
+    private fun acquireMulticastLock(): WifiManager.MulticastLock? = runCatching {
+        val wifi = context?.applicationContext?.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        wifi?.createMulticastLock("roonshield-sood")?.apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }.getOrNull()
 
     internal fun encodeQuery(): ByteArray {
         val out = ByteArrayOutputStream()

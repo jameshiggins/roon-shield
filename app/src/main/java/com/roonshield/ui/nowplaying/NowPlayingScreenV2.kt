@@ -35,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,6 +66,8 @@ import com.roonshield.ui.components.onFocusState
 import com.roonshield.ui.theme.RoonAccent
 import com.roonshield.ui.theme.RoonTextPrimary
 import com.roonshield.ui.theme.RoonTextSecondary
+import com.roonshield.wiki.AlbumFacts
+import com.roonshield.wiki.AlbumFactsService
 import kotlinx.coroutines.delay
 
 /**
@@ -157,24 +160,32 @@ fun NowPlayingScreenV2(viewModel: RoonViewModel, modifier: Modifier = Modifier) 
                     .padding(24.dp),
             )
 
-            // Remaining space: photo + title + artist grouped top-right (equal photo/title/artist
-            // spacing), scrubber + controls anchored bottom-right.
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            // Remaining space: one column spanning exactly the art's height, so the details group
+            // (top) and the controls (bottom) line up with the sleeve's top and bottom edges and can
+            // never overlap — the artist photo gives up height first when the text runs long. The
+            // start padding plus the sleeve's 24dp shadow room matches the end margin.
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(start = 16.dp, top = 24.dp, end = 40.dp, bottom = 24.dp),
+                horizontalAlignment = Alignment.End,
+            ) {
                 val artistKeys = np?.artistImageKeys ?: emptyList()
-                val gap = 10.dp
+                val gap = 10.dp // photo -> title -> artist, all equal
+                val metaGap = 4.dp // album and release lines tuck under the artist
 
                 Column(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 24.dp, end = 44.dp) // top-aligned with the album art
-                        .widthIn(max = 460.dp),
+                    modifier = Modifier.weight(1f).widthIn(max = 460.dp),
                     horizontalAlignment = Alignment.End,
                 ) {
                     if (artistKeys.isNotEmpty()) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(1.55f)
+                                // No fillMaxWidth: its min-width would stop the photo shrinking
+                                // and centre it; aspectRatio already takes the full width when it can.
+                                .weight(1f, fill = false)
+                                .aspectRatio(1.55f, matchHeightConstraintsFirst = true)
                                 .clip(RoundedCornerShape(14.dp))
                                 .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(14.dp)),
                         ) {
@@ -202,16 +213,24 @@ fun NowPlayingScreenV2(viewModel: RoonViewModel, modifier: Modifier = Modifier) 
                         )
                     }
                     lines?.line3?.takeIf { it.isNotEmpty() }?.let {
-                        Spacer(Modifier.height(3.dp))
+                        Spacer(Modifier.height(metaGap))
                         Text(it, color = RoonTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
+                    }
+                    // Release date + label (Roon doesn't expose either; looked up per album).
+                    val album = lines?.line3?.takeIf { it.isNotBlank() }
+                    val firstArtist = splitArtists(lines?.line2).firstOrNull()
+                    val facts by produceState<AlbumFacts?>(null, album, firstArtist) {
+                        value = album?.let { AlbumFactsService.albumFacts(it, firstArtist) }
+                    }
+                    facts?.line?.let {
+                        Spacer(Modifier.height(metaGap))
+                        Text(it, color = RoonTextSecondary.copy(alpha = 0.8f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
                     }
                 }
 
+                Spacer(Modifier.height(24.dp)) // minimum breathing room above the scrubber
                 Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 44.dp, bottom = 40.dp)
-                        .widthIn(max = 460.dp),
+                    modifier = Modifier.widthIn(max = 460.dp),
                     horizontalAlignment = Alignment.End,
                 ) {
                     Scrubber(np?.seekPosition ?: 0, np?.length ?: 0, viewModel::seekBy, viewModel::playPause)
