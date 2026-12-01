@@ -50,12 +50,4 @@ class StreamingNodesTest {
         assertFalse(isStreamingAlbum(BrowseItem(title = "Giant Steps", subtitle = "John Coltrane", imageKey = "xyz"), keys))
         assertFalse(isStreamingAlbum(streaming, emptySet()))
     }
-
-    @Test fun `the on-screen summary says what the filter did`() {
-        assertEquals("Local only · no streaming service linked", StreamingAlbums(emptySet(), complete = true).summary)
-        assertEquals(
-            "Local only · 412 TIDAL + Qobuz albums hidden",
-            StreamingAlbums(setOf("a|b"), complete = true, services = listOf("TIDAL", "Qobuz"), albumCount = 412).summary,
-        )
-    }
 }

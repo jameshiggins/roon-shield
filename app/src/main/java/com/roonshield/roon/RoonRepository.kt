@@ -1,6 +1,10 @@
 package com.roonshield.roon
 
 import android.content.Context
+import com.roonshield.local.LocalLibrary
+import com.roonshield.local.LocalLibraryState
+import com.roonshield.local.MusicLocation
+import java.io.File
 import com.roonshield.roon.model.BrowseResult
 import com.roonshield.roon.model.LoadResult
 import com.roonshield.roon.model.QueueItem
@@ -127,6 +131,8 @@ class RoonRepository private constructor(context: Context) {
                 }
             }
         }
+        // Once a Core is known, find the FLAC albums on its storage (cached; rescans when stale).
+        scope.launch { pairingEpoch.collect { epoch -> if (epoch > 0) refreshLocalLibrary() } }
         // The native "Listen Later" tag is optional — the nav entry only shows when it exists.
         scope.launch {
             pairingEpoch.collect { epoch ->
@@ -290,6 +296,29 @@ class RoonRepository private constructor(context: Context) {
 
     fun removeListenLater(title: String) {
         scope.launch { prefs.removeListenLater(title) }
+    }
+
+    // ---- Local FLAC library (read from the music storage itself) ----
+
+    /** The location in use: the one the user set, else the Core's own storage share. */
+    suspend fun musicLocation(): MusicLocation? =
+        prefs.getMusicLocation() ?: prefs.getLastCore()?.let { MusicLocation.rockDefault(it.first) }
+
+    private val localLibraryIndex = LocalLibrary(
+        cacheFile = File(context.applicationContext.filesDir, "local-albums.json"),
+        scope = scope,
+        locate = ::musicLocation,
+    )
+    val localLibrary: StateFlow<LocalLibraryState> = localLibraryIndex.state
+
+    /** Rescans the storage when the index is missing or stale, or always when [force] is set. */
+    fun refreshLocalLibrary(force: Boolean = false) = localLibraryIndex.refresh(force)
+
+    fun setMusicLocation(url: String, user: String, password: String) {
+        scope.launch {
+            prefs.setMusicLocation(url, user, password)
+            localLibraryIndex.refresh(force = true)
+        }
     }
 
     // ---- Local-library filter ----

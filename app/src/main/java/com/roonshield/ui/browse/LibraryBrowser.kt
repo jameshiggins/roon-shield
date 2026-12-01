@@ -51,7 +51,9 @@ import androidx.compose.ui.unit.sp
 import com.roonshield.roon.BrowseHeuristics
 import com.roonshield.roon.BrowsePage
 import com.roonshield.roon.BrowseSession
-import com.roonshield.roon.StreamingAlbums
+import com.roonshield.local.LocalAlbumIndex
+import com.roonshield.local.LocalAlbumMatcher
+import com.roonshield.local.LocalLibraryState
 import com.roonshield.roon.albumKey
 import com.roonshield.roon.isStreamingAlbum
 import com.roonshield.roon.model.BrowseItem
@@ -119,7 +121,10 @@ fun LibraryBrowser(
         if (sheetStack.isEmpty() && !loading && stack.isNotEmpty()) runCatching { firstFocus.requestFocus() }
     }
 
-    LaunchedEffect(sessionKey, pairingEpoch) {
+    val local by viewModel.localLibrary.collectAsState()
+    // Home is rebuilt when a storage scan finishes, so new albums appear without a restart.
+    val localStamp = if (randomSample) local.index?.scannedAt ?: 0L else 0L
+    LaunchedEffect(sessionKey, pairingEpoch, localStamp) {
         loading = true
         stack.clear(); sheetStack.clear()
         var home = session.home()
@@ -133,7 +138,16 @@ fun LibraryBrowser(
             }
             home = session.open(key)
         }
-        stack.add(if (randomSample) buildRandomSample(session, home, viewModel.streamingAlbums(), sampleSize) else home)
+        if (randomSample) {
+            // Home shows only FLAC albums that exist on the storage; with no index yet there is
+            // nothing safe to show, and the status text below explains what is happening.
+            val local = viewModel.localLibrary.value
+            val index = local.index
+            val matcher = local.matcher
+            stack.add(if (index != null && matcher != null) buildLocalSample(session, home, index, matcher, sampleSize) else BrowsePage())
+        } else {
+            stack.add(home)
+        }
         loading = false
     }
     LaunchedEffect(toast) { if (toast != null) { delay(2200); toast = null } }
@@ -222,8 +236,15 @@ fun LibraryBrowser(
         if (sortMode != SortMode.Default && canLoadMore && !loadingMore) loadMore()
     }
     val sorted = applySort(items, sortMode, shuffleSeed)
-    val displayItems =
-        if (atRoot && excluded.isNotEmpty()) sorted.filter { !isStreamingAlbum(it, excluded) } else sorted
+    // "Local Library" means FLAC on the storage when that index exists; the streaming-library
+    // subtraction is only the stand-in until the first scan has finished.
+    val localMatcher = local.matcher
+    val displayItems = when {
+        !(atRoot && libraryFilterChips && localOnly) -> sorted
+        localMatcher != null -> sorted.filter { localMatcher.matches(it) }
+        excluded.isNotEmpty() -> sorted.filter { !isStreamingAlbum(it, excluded) }
+        else -> sorted
+    }
     val sorting = sortMode != SortMode.Default && canLoadMore // still loading the full set
     val showSentinel = canLoadMore && sortMode == SortMode.Default
 
@@ -250,7 +271,8 @@ fun LibraryBrowser(
             Spacer(Modifier.height(12.dp))
 
             if (items.isEmpty() && !loading) {
-                Text(page?.message ?: "Nothing here.", color = RoonTextSecondary, fontSize = 14.sp)
+                val status = if (randomSample && local.index == null) localStatusText(local) else page?.message ?: "Nothing here."
+                Text(status, color = RoonTextSecondary, fontSize = 14.sp)
             } else if (!atRoot && !BrowseHeuristics.looksLikeGrid(items)) {
                 DetailView(page, displayItems, viewModel, firstFocus, showSentinel, playing, ::loadMore, ::open)
             } else {
@@ -309,41 +331,44 @@ fun LibraryBrowser(
     }
 }
 
-/** Build the "today's albums" page: windows pulled from random offsets across the level, deduped
- *  and shuffled, excluding streaming-service library albums so only the local library shows.
- *  Seeded by the calendar day, so the selection is the same all day (and across reconnects) and
- *  rolls over to a fresh one each morning.
+/** Build the "today's albums" page: every album in Roon's library that is also a FLAC album on
+ *  the music storage, shuffled, cut to [sampleSize]. Seeded by the calendar day, so the selection
+ *  is the same all day (and across reconnects) and rolls over to a fresh one each morning.
  *
- *  Local-only is a hard rule here: if the streaming albums could not be read in full, the page
- *  says so instead of showing a sample that might include them. */
-private suspend fun buildRandomSample(session: BrowseSession, home: BrowsePage, streaming: StreamingAlbums, sampleSize: Int): BrowsePage {
-    if (!streaming.complete) {
-        return BrowsePage(message = "Can't pick today's local albums yet: ${streaming.problem ?: "the streaming library couldn't be read"}. Leave Home and come back to try again.")
-    }
-    val excluded = streaming.keys
-    fun keep(item: BrowseItem) = !isStreamingAlbum(item, excluded)
-    fun pageOf(items: List<BrowseItem>) =
-        if (items.isEmpty()) BrowsePage(message = "No local albums found in the Roon library.")
-        else BrowsePage(list = home.list?.copy(count = items.size), items = items, level = 0, note = streaming.summary)
+ *  The storage index is the only test for "local": an album that is not on disk as FLAC is never
+ *  shown here, whatever else is in the Roon library. */
+private suspend fun buildLocalSample(session: BrowseSession, home: BrowsePage, index: LocalAlbumIndex, matcher: LocalAlbumMatcher, sampleSize: Int): BrowsePage {
     if (home.items.isEmpty()) return home // nothing loaded: keep Roon's own message
-    val total = home.list?.count ?: home.items.size
-    val rnd = kotlin.random.Random(LocalDate.now().toEpochDay())
-    // Small library, already fully loaded: filter it directly.
-    if (total <= home.items.size) return pageOf(home.items.filter(::keep).shuffled(rnd).take(sampleSize))
-    val windowSize = 6
-    val collected = LinkedHashMap<String, BrowseItem>()
-    var tries = 0
-    // Generous headroom: in a library that is mostly streaming, most picks get thrown away.
-    val maxTries = (sampleSize / windowSize * 12).coerceAtLeast(40)
-    while (collected.size < sampleSize && tries < maxTries) {
-        tries++
-        val off = rnd.nextInt(0, (total - windowSize).coerceAtLeast(1))
-        val window = runCatching { session.page(off, windowSize) }.getOrNull().orEmpty()
-        window.forEach { item ->
-            if (item.itemKey != null && keep(item)) collected[albumKey(item)] = item
-        }
+    val matched = LinkedHashMap<String, BrowseItem>()
+    fun take(items: List<BrowseItem>) = items.forEach { item ->
+        if (item.itemKey != null && matcher.matches(item)) matched.putIfAbsent(albumKey(item), item)
     }
-    return pageOf(collected.values.toList().shuffled(rnd).take(sampleSize))
+    take(home.items)
+    var offset = home.items.size
+    val total = home.totalCount
+    while (offset < total) {
+        val window = runCatching { session.page(offset, 200) }.getOrNull().orEmpty()
+        if (window.isEmpty()) break
+        take(window)
+        offset += window.size
+    }
+    val onDisk = index.albumCount
+    if (matched.isEmpty()) {
+        return BrowsePage(message = "Found $onDisk FLAC albums on the storage, but none of them match an album in Roon's library.")
+    }
+    val rnd = kotlin.random.Random(LocalDate.now().toEpochDay())
+    val items = matched.values.sortedBy(::albumKey).shuffled(rnd).take(sampleSize)
+    return BrowsePage(
+        list = home.list?.copy(count = items.size), items = items, level = 0,
+        note = "FLAC on storage · $onDisk albums · ${matched.size} in Roon",
+    )
+}
+
+/** What Home says while there is no storage index to pick from. */
+private fun localStatusText(state: LocalLibraryState): String = when {
+    state.scanning -> "Reading the music storage for FLAC albums… ${state.progress} folders so far (${state.location})"
+    state.error != null -> "Can't read the music storage${if (state.location.isNotEmpty()) " at ${state.location}" else ""}: ${state.error}.\nSet where your music files live in Settings > Music storage."
+    else -> "Looking for the music storage…"
 }
 
 /** While music is playing, the only allowed actions are the non-interrupting ones. */

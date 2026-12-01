@@ -1,6 +1,7 @@
 package com.roonshield.roon
 
 import android.content.Context
+import com.roonshield.local.MusicLocation
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -45,6 +46,23 @@ class RoonPrefs(private val context: Context) {
         context.dataStore.edit { it[LAST_ZONE] = zoneId }
     }
 
+    // ---- Music storage (where the FLAC files live) ----
+
+    /** The location the user set, or null to use the default for the Core. */
+    suspend fun getMusicLocation(): MusicLocation? {
+        val prefs = context.dataStore.data.first()
+        val url = prefs[MUSIC_URL]?.takeIf { it.isNotBlank() } ?: return null
+        return MusicLocation(url, prefs[MUSIC_USER].orEmpty(), prefs[MUSIC_PASSWORD].orEmpty())
+    }
+
+    /** A blank [url] clears the setting, which goes back to the default for the Core. */
+    suspend fun setMusicLocation(url: String, user: String, password: String) {
+        context.dataStore.edit {
+            if (url.isBlank()) { it.remove(MUSIC_URL); it.remove(MUSIC_USER); it.remove(MUSIC_PASSWORD) }
+            else { it[MUSIC_URL] = url.trim(); it[MUSIC_USER] = user.trim(); it[MUSIC_PASSWORD] = password }
+        }
+    }
+
     // ---- Listen Later ----
 
     private val listSerializer = ListSerializer(ListenLaterEntry.serializer())
@@ -76,5 +94,8 @@ class RoonPrefs(private val context: Context) {
         val LAST_PORT = intPreferencesKey("last_port")
         val LAST_ZONE = stringPreferencesKey("last_zone")
         val LISTEN_LATER = stringPreferencesKey("listen_later")
+        val MUSIC_URL = stringPreferencesKey("music_url")
+        val MUSIC_USER = stringPreferencesKey("music_user")
+        val MUSIC_PASSWORD = stringPreferencesKey("music_password")
     }
 }

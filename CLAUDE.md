@@ -54,6 +54,15 @@ First install only: enable the extension in a Roon remote → Settings → Exten
   sleeping Shield has no app network) but by the Nanoleaf Roon extension service on the PC, over
   adb: see `shield` in `..\nanoleaf-roon-extension\` (`src/shield/launcher.js`).
 
+## Local FLAC library
+
+- "Local" means FLAC files found on the music storage, not anything Roon reports: `local/` scans the
+  share over SMB (`SmbStorage`, `FlacScanner`, `FlacTags`) and `LocalAlbumMatcher` matches Roon
+  albums against it. Home ("Today's Albums") shows only matched albums. Details in README.md.
+- Default share is the Core's `smb://192.168.50.118/Data/Storage/`; override in Settings or with the
+  `music_url` / `music_user` / `music_pass` intent extras. `--ez rescan true` forces a rescan.
+- `adb logcat -s "RoonShield/LocalLib:*"` shows what a scan found.
+
 ## Code conventions
 
 - `AGENT_BRIEF.md` is the contract used when parallel agents each build one screen: create only your

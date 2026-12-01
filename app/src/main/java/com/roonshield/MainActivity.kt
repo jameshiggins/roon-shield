@@ -21,6 +21,7 @@ class MainActivity : ComponentActivity() {
         // A remote should stay awake while it's on screen (no screensaver interrupting playback control).
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         intent?.getStringExtra("start_tab")?.let { viewModel.initialTab = it }
+        intent?.let(::applyMusicExtras)
         setContent {
             RoonShieldTheme {
                 RoonApp(viewModel)
@@ -32,6 +33,21 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.getStringExtra("start_tab")?.let { viewModel.requestTab(it) }
+        applyMusicExtras(intent)
+    }
+
+    /**
+     * Sets the music storage location without typing on the TV, e.g.
+     * `am start -n com.roonshield/.MainActivity --es music_url smb://nas/music --es music_user me --es music_pass secret`.
+     * `--ez rescan true` forces a fresh scan of the current location.
+     */
+    private fun applyMusicExtras(intent: Intent) {
+        val url = intent.getStringExtra("music_url")
+        if (url != null) {
+            viewModel.setMusicLocation(url, intent.getStringExtra("music_user").orEmpty(), intent.getStringExtra("music_pass").orEmpty())
+        } else if (intent.getBooleanExtra("rescan", false)) {
+            viewModel.rescanLocalLibrary()
+        }
     }
 
     override fun onStart() {

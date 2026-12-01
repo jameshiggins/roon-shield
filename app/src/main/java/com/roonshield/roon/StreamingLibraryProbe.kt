@@ -26,15 +26,7 @@ data class StreamingAlbums(
     val services: List<String> = emptyList(),
     /** How many streaming albums were read across [services]. */
     val albumCount: Int = 0,
-) {
-    /** One line for the screen saying what the local filter did, so it can be checked by eye. */
-    val summary: String
-        get() = when {
-            !complete -> "Local filter unavailable"
-            services.isEmpty() -> "Local only · no streaming service linked"
-            else -> "Local only · $albumCount ${services.joinToString(" + ")} albums hidden"
-        }
-}
+)
 
 /** Every way [item] can be recognised as the same album in another list: by title and artist, and
  *  by cover art (Roon serves the same image key for the same album wherever it is listed). */
