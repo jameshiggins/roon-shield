@@ -87,6 +87,9 @@ dependencies {
     // JSON (MOO service payloads)
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
+    // Reads the music storage over SMB to find the FLAC albums that are really on disk
+    implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
+
     // Persistence (token / core address)
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 

@@ -1,6 +1,10 @@
 package com.roonshield.roon
 
 import android.content.Context
+import com.roonshield.local.LocalLibrary
+import com.roonshield.local.LocalLibraryState
+import com.roonshield.local.MusicLocation
+import java.io.File
 import com.roonshield.roon.model.BrowseResult
 import com.roonshield.roon.model.LoadResult
 import com.roonshield.roon.model.QueueItem
@@ -17,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -64,6 +69,8 @@ class RoonRepository private constructor(context: Context) {
 
     val zones: StateFlow<List<Zone>> = transportFlow
         .flatMapLatest { it?.subscribeZones() ?: flowOf(emptyList()) }
+        // System Output is never a playback target, so it is not offered or tracked at all.
+        .map { ZoneTargeting.selectable(it) }
         .onEach { reconcileActiveZone(it) }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
@@ -124,6 +131,8 @@ class RoonRepository private constructor(context: Context) {
                 }
             }
         }
+        // Once a Core is known, find the FLAC albums on its storage (cached; rescans when stale).
+        scope.launch { pairingEpoch.collect { epoch -> if (epoch > 0) refreshLocalLibrary() } }
         // The native "Listen Later" tag is optional — the nav entry only shows when it exists.
         scope.launch {
             pairingEpoch.collect { epoch ->
@@ -185,13 +194,11 @@ class RoonRepository private constructor(context: Context) {
 
     private fun reconcileActiveZone(list: List<Zone>) {
         val current = _activeZoneId.value
-        if (current != null && list.any { it.zoneId == current }) return
-        val restored = preferredZoneId?.let { pref -> list.firstOrNull { it.zoneId == pref } }
-        val fallback = restored
-            ?: list.firstOrNull { it.isPlaying }
-            ?: list.firstOrNull()
-        RoonLog.d("Repo", "active zone -> ${fallback?.displayName} (${fallback?.zoneId}) artistImages=${fallback?.nowPlaying?.artistImageKeys?.size ?: 0}")
-        _activeZoneId.value = fallback?.zoneId
+        val picked = ZoneTargeting.pick(list, current, preferredZoneId)
+        if (picked == current) return
+        val zone = list.firstOrNull { it.zoneId == picked }
+        RoonLog.d("Repo", "active zone -> ${zone?.displayName} (${zone?.zoneId}) artistImages=${zone?.nowPlaying?.artistImageKeys?.size ?: 0}")
+        _activeZoneId.value = picked
     }
 
     // ---- Transport controls (target the active zone) ----
@@ -291,21 +298,46 @@ class RoonRepository private constructor(context: Context) {
         scope.launch { prefs.removeListenLater(title) }
     }
 
+    // ---- Local FLAC library (read from the music storage itself) ----
+
+    /** The location in use: the one the user set, else the Core's own storage share. */
+    suspend fun musicLocation(): MusicLocation? =
+        prefs.getMusicLocation() ?: prefs.getLastCore()?.let { MusicLocation.rockDefault(it.first) }
+
+    private val localLibraryIndex = LocalLibrary(
+        cacheFile = File(context.applicationContext.filesDir, "local-albums.json"),
+        scope = scope,
+        locate = ::musicLocation,
+    )
+    val localLibrary: StateFlow<LocalLibraryState> = localLibraryIndex.state
+
+    /** Rescans the storage when the index is missing or stale, or always when [force] is set. */
+    fun refreshLocalLibrary(force: Boolean = false) = localLibraryIndex.refresh(force)
+
+    fun setMusicLocation(url: String, user: String, password: String) {
+        scope.launch {
+            prefs.setMusicLocation(url, user, password)
+            localLibraryIndex.refresh(force = true)
+        }
+    }
+
     // ---- Local-library filter ----
 
-    /** Normalized "title|artist" keys of albums that came from a linked streaming service's library
-     *  (TIDAL / Qobuz). Cached per pairing. Empty when no streaming service is linked. */
-    @Volatile private var streamingAlbums: Pair<Int, Set<String>>? = null
+    /** Albums that came from a linked streaming service's library (TIDAL / Qobuz), cached per
+     *  pairing. Only a complete read is cached, so a failed one is retried on the next call. */
+    @Volatile private var streamingAlbumsCache: Pair<Int, StreamingAlbums>? = null
 
-    suspend fun streamingAlbumKeys(): Set<String> {
+    suspend fun streamingAlbums(): StreamingAlbums {
         val epoch = _pairingEpoch.value
-        streamingAlbums?.let { (e, keys) -> if (e == epoch) return keys }
-        val keys = runCatching { StreamingLibraryProbe(this).collect() }
+        streamingAlbumsCache?.let { (e, cached) -> if (e == epoch) return cached }
+        val result = runCatching { StreamingLibraryProbe(this).collect() }
             .onFailure { RoonLog.w("Repo", "streaming-library probe failed: ${it.message}") }
-            .getOrDefault(emptySet())
-        streamingAlbums = epoch to keys
-        return keys
+            .getOrElse { StreamingAlbums(emptySet(), complete = false, problem = "couldn't reach the Roon Core") }
+        if (result.complete) streamingAlbumsCache = epoch to result
+        return result
     }
+
+    suspend fun streamingAlbumKeys(): Set<String> = streamingAlbums().keys
 
     /** True once a Core is paired and browse/transport services are live. */
     val isReady: Boolean get() = browse != null

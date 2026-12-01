@@ -38,7 +38,10 @@ class RoonViewModel(app: Application) : AndroidViewModel(app) {
      *  if music is already going" routing on every change. */
     private val _openEpoch = MutableStateFlow(0)
     val openEpoch: StateFlow<Int> = _openEpoch.asStateFlow()
-    fun onAppOpened() { _openEpoch.value++ }
+    fun onAppOpened() {
+        _openEpoch.value++
+        repo.refreshLocalLibrary() // picks up newly added albums once the index is stale
+    }
 
     /** A `start_tab` deep link delivered to the already-running app (onNewIntent) — e.g. the
      *  Nanoleaf extension opening Now Playing over adb when music starts. */
@@ -182,6 +185,12 @@ class RoonViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Local-library filter ----
     suspend fun streamingAlbumKeys(): Set<String> = repo.streamingAlbumKeys()
+
+    // ---- Local FLAC library ----
+    val localLibrary = repo.localLibrary
+    fun rescanLocalLibrary() = repo.refreshLocalLibrary(force = true)
+    fun setMusicLocation(url: String, user: String, password: String) = repo.setMusicLocation(url, user, password)
+    suspend fun musicLocation() = repo.musicLocation()
 
     companion object {
         /** Idle time with no input before the now-playing screensaver appears (playing only). */

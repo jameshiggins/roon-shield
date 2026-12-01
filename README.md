@@ -10,7 +10,8 @@ the Shield game controller / D-pad. It controls existing Roon output zones via R
 
 - **Discovery & pairing** — finds Roon Cores on the LAN via SOOD; one-time "Enable" in Roon Settings.
   Manual host:port entry fallback. Token persisted for **silent reconnect** on launch.
-- **Home** — quick-access tiles + the Roon browse root, all drillable.
+- **Home** — "Today's Albums": a daily pick drawn only from FLAC albums that exist as files on the
+  music storage. See **Local FLAC library** below.
 - **Browse everything** — Albums, Artists, Genres, Composers, Playlists, Live Radio, plus the generic
   Browse tree — through one unified browser with grid / circular / color-tile / list layouts and
   album/artist/playlist **detail** pages (header art, Play actions, track lists).
@@ -33,6 +34,27 @@ the Shield game controller / D-pad. It controls existing Roon output zones via R
 - **No stream path / format / quality:** the Extension API's Transport `now_playing` object exposes
   **no** codec, sample-rate, bit-depth, or signal-path fields (confirmed in `node-roon-api-transport`).
   So the signal-path / quality readout from the official app can't be reproduced here.
+
+## Local FLAC library
+
+Roon's API cannot say where an album is stored or what format it is in, so the app reads the music
+storage itself. It walks the share over SMB, treats every folder that holds `.flac` files as an
+album, and reads the album and artist from the tags of one file per folder (falling back to the
+folder names). An album in Roon counts as local only if it matches one of those folders by title
+and artist. Streaming albums in the Roon library are never on the storage, so they never match.
+
+- **Where it looks:** by default the Core's own storage share, `smb://<core>/Data/Storage/`, which
+  a Roon OS Core (ROCK / Nucleus) offers to guests. If the music lives elsewhere, set the share in
+  Settings > "Change music storage location", or over adb:
+  `adb shell am start -n com.roonshield/.MainActivity --es music_url smb://nas/music --es music_user me --es music_pass secret`
+- **When it scans:** on first connect, then when the saved index is older than 12 hours and the app
+  is opened. Settings > "Music storage" rescans on demand (adb: `--ez rescan true`). Unchanged
+  folders are skipped on a rescan, so only new albums cost a file read.
+- **What uses it:** Home's "Today's Albums" and the "Local Library" chip on the Albums tab. Until
+  the first scan finishes, Home shows the scan progress instead of albums.
+- **Limits:** an album whose Roon title differs a lot from its file tags will not match and stays
+  out of Home. The line beside "Today's Albums" shows how many albums are on the storage and how
+  many of them were found in Roon.
 
 ## Architecture
 

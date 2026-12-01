@@ -9,6 +9,8 @@ data class BrowsePage(
     val items: List<BrowseItem> = emptyList(),
     val message: String? = null,
     val level: Int = 0,
+    /** Optional one-line note shown beside the title (e.g. what a filter did). */
+    val note: String? = null,
 ) {
     val title: String get() = list?.title ?: ""
     val totalCount: Int get() = list?.count ?: items.size
