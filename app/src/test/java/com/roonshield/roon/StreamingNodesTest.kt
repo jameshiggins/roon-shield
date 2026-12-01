@@ -41,4 +41,21 @@ class StreamingNodesTest {
             albumKey(BrowseItem(title = " kind  of blue ", subtitle = "MILES DAVIS")),
         )
     }
+
+    @Test fun `an album is recognised by title and artist or by cover art`() {
+        val streaming = BrowseItem(title = "Blue Train", subtitle = "John Coltrane", imageKey = "abc")
+        val keys = albumIdentities(streaming).toSet()
+        assertTrue(isStreamingAlbum(BrowseItem(title = "blue train", subtitle = "John Coltrane"), keys))
+        assertTrue(isStreamingAlbum(BrowseItem(title = "Blue Train (Remastered)", subtitle = "Coltrane", imageKey = "abc"), keys))
+        assertFalse(isStreamingAlbum(BrowseItem(title = "Giant Steps", subtitle = "John Coltrane", imageKey = "xyz"), keys))
+        assertFalse(isStreamingAlbum(streaming, emptySet()))
+    }
+
+    @Test fun `the on-screen summary says what the filter did`() {
+        assertEquals("Local only · no streaming service linked", StreamingAlbums(emptySet(), complete = true).summary)
+        assertEquals(
+            "Local only · 412 TIDAL + Qobuz albums hidden",
+            StreamingAlbums(setOf("a|b"), complete = true, services = listOf("TIDAL", "Qobuz"), albumCount = 412).summary,
+        )
+    }
 }

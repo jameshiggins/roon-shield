@@ -53,6 +53,7 @@ import com.roonshield.roon.BrowsePage
 import com.roonshield.roon.BrowseSession
 import com.roonshield.roon.StreamingAlbums
 import com.roonshield.roon.albumKey
+import com.roonshield.roon.isStreamingAlbum
 import com.roonshield.roon.model.BrowseItem
 import com.roonshield.ui.RoonViewModel
 import com.roonshield.ui.components.ActionSheet
@@ -222,7 +223,7 @@ fun LibraryBrowser(
     }
     val sorted = applySort(items, sortMode, shuffleSeed)
     val displayItems =
-        if (atRoot && excluded.isNotEmpty()) sorted.filter { albumKey(it) !in excluded } else sorted
+        if (atRoot && excluded.isNotEmpty()) sorted.filter { !isStreamingAlbum(it, excluded) } else sorted
     val sorting = sortMode != SortMode.Default && canLoadMore // still loading the full set
     val showSentinel = canLoadMore && sortMode == SortMode.Default
 
@@ -235,6 +236,7 @@ fun LibraryBrowser(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (!atRoot) { Spacer(Modifier.width(12.dp)); Text("· Back goes up", color = RoonTextSecondary, fontSize = 12.sp) }
+                if (atRoot) page?.note?.let { Spacer(Modifier.width(12.dp)); Text(it, color = RoonTextSecondary, fontSize = 12.sp, maxLines = 1) }
                 if (loading || sorting) { Spacer(Modifier.width(12.dp)); CircularProgressIndicator(color = RoonAccent, modifier = Modifier.size(18.dp)) }
                 Spacer(Modifier.weight(1f))
                 if (libraryFilterChips && atRoot) {
@@ -319,10 +321,10 @@ private suspend fun buildRandomSample(session: BrowseSession, home: BrowsePage, 
         return BrowsePage(message = "Can't pick today's local albums yet: ${streaming.problem ?: "the streaming library couldn't be read"}. Leave Home and come back to try again.")
     }
     val excluded = streaming.keys
-    fun keep(item: BrowseItem) = albumKey(item) !in excluded
+    fun keep(item: BrowseItem) = !isStreamingAlbum(item, excluded)
     fun pageOf(items: List<BrowseItem>) =
         if (items.isEmpty()) BrowsePage(message = "No local albums found in the Roon library.")
-        else BrowsePage(list = home.list?.copy(count = items.size), items = items, level = 0)
+        else BrowsePage(list = home.list?.copy(count = items.size), items = items, level = 0, note = streaming.summary)
     if (home.items.isEmpty()) return home // nothing loaded: keep Roon's own message
     val total = home.list?.count ?: home.items.size
     val rnd = kotlin.random.Random(LocalDate.now().toEpochDay())
