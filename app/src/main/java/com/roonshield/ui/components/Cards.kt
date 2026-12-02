@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.roonshield.ui.theme.RoonAccent
 import com.roonshield.ui.theme.RoonTextPrimary
 import com.roonshield.ui.theme.RoonTextSecondary
@@ -57,9 +58,11 @@ fun PosterCard(
         modifier = modifier
             .width(width)
             .graphicsLayer {
-                scaleX = if (focused) 1.06f else 1f
-                scaleY = if (focused) 1.06f else 1f
+                scaleX = if (focused) 1.1f else 1f
+                scaleY = if (focused) 1.1f else 1f
             }
+            // The focused card is drawn over its neighbours, which it now overlaps.
+            .zIndex(if (focused) 1f else 0f)
             .onFocusState { focused = it }
             .clickable(onClick = onClick)
             .padding(if (compact) 4.dp else 6.dp),
@@ -70,7 +73,7 @@ fun PosterCard(
                 .aspectRatio(1f)
                 .clip(shape)
                 .border(
-                    if (focused) BorderStroke(2.dp, RoonAccent) else BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+                    if (focused) BorderStroke(3.dp, Color.White) else BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
                     shape,
                 ),
         ) {
@@ -91,9 +94,9 @@ fun PosterCard(
         if (title != null) {
             Text(
                 text = title,
-                color = if (focused) RoonTextPrimary else RoonTextPrimary.copy(alpha = 0.92f),
+                color = if (focused) Color.White else RoonTextPrimary.copy(alpha = 0.78f),
                 fontSize = if (compact) 12.sp else 14.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = if (circular) TextAlign.Center else TextAlign.Start,

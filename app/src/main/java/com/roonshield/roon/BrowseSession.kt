@@ -33,6 +33,12 @@ class BrowseSession(
     suspend fun input(text: String): BrowsePage =
         toPage(repo.browse(hierarchy = hierarchy, input = text, multiSessionKey = key))
 
+    /** Run a query in the `search` hierarchy. Roon takes a search only as one request that both
+     *  resets to the hierarchy's home and carries the text — sent as [home] then [input], the
+     *  text is ignored and the answer is "No Results". */
+    suspend fun search(text: String): BrowsePage =
+        toPage(repo.browse(hierarchy = hierarchy, input = text, popAll = true, multiSessionKey = key))
+
     suspend fun back(levels: Int = 1): BrowsePage =
         toPage(repo.browse(hierarchy = hierarchy, popLevels = levels, multiSessionKey = key))
 

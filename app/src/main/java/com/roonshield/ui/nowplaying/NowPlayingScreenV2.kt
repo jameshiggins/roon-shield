@@ -94,7 +94,10 @@ fun NowPlayingScreenV2(viewModel: RoonViewModel, modifier: Modifier = Modifier) 
     // Album/artist info viewer: pressing ▼ below the controls opens it on the album entry; once
     // open, ◀/▶ moves between the album and each artist, ▲/▼ scrolls, Back closes. The root sees
     // ▼ only when no control consumed it, so we move focus ourselves and open at the bottom edge.
-    val infoSubjects = remember(lines?.line2, lines?.line3) { buildInfoSubjects(lines?.line3, lines?.line2) }
+    // Roon's line 2 is the track's credits — performer plus writers and guests. What's shown, and
+    // what the album is looked up under, is the album's artist.
+    val artistLine = rememberArtistLine(viewModel, lines?.line3, lines?.line2)
+    val infoSubjects = remember(artistLine, lines?.line2, lines?.line3) { buildInfoSubjects(lines?.line3, artistLine, lines?.line2) }
     var infoIndex by remember { mutableStateOf<Int?>(null) }
     if (infoIndex != null && infoIndex!! >= infoSubjects.size) infoIndex = if (infoSubjects.isEmpty()) null else 0
     // Queue overlay: ▲ above the scrubber opens it.
@@ -201,7 +204,7 @@ fun NowPlayingScreenV2(viewModel: RoonViewModel, modifier: Modifier = Modifier) 
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    lines?.line2?.takeIf { it.isNotEmpty() }?.let {
+                    artistLine?.takeIf { it.isNotEmpty() }?.let {
                         Spacer(Modifier.height(gap)) // title -> artist (same gap)
                         AutoSizeText(
                             text = it,
@@ -218,9 +221,9 @@ fun NowPlayingScreenV2(viewModel: RoonViewModel, modifier: Modifier = Modifier) 
                     }
                     // Release date + label (Roon doesn't expose either; looked up per album).
                     val album = lines?.line3?.takeIf { it.isNotBlank() }
-                    val firstArtist = splitArtists(lines?.line2).firstOrNull()
-                    val facts by produceState<AlbumFacts?>(null, album, firstArtist) {
-                        value = album?.let { AlbumFactsService.albumFacts(it, firstArtist) }
+                    val facts by produceState<AlbumFacts?>(null, album, artistLine) {
+                        value = null // never leave the previous album's facts under a new one
+                        value = album?.let { AlbumFactsService.albumFacts(it, artistLine) }
                     }
                     facts?.line?.let {
                         Spacer(Modifier.height(metaGap))

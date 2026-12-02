@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.roonshield.roon.ArtistCredits
 import com.roonshield.roon.BrowsePage
 import com.roonshield.roon.model.BrowseItem
 import com.roonshield.ui.RoonViewModel
@@ -81,17 +82,15 @@ fun SearchScreenV2(viewModel: RoonViewModel, modifier: Modifier = Modifier) {
     val fieldFocus = remember { FocusRequester() }
     val firstItemFocus = remember { FocusRequester() }
 
-    // Prime the search session (Roon requires the hierarchy to be at home before input). If another
-    // screen requested a search (Listen Later), run it immediately; otherwise park focus on the
-    // text field so the D-pad always has an anchor.
+    // If another screen requested a search (Listen Later), run it immediately; otherwise park
+    // focus on the text field so the D-pad always has an anchor.
     LaunchedEffect(Unit) {
         loading = true
-        runCatching { session.home() }
         val pending = viewModel.consumePendingSearch()
         if (pending != null) {
             query = pending
             submitted = true
-            val res = runCatching { session.input(pending) }.getOrNull()
+            val res = runCatching { session.search(pending) }.getOrNull()
             stack.clear()
             if (res != null) stack.add(res)
         } else {
@@ -108,7 +107,7 @@ fun SearchScreenV2(viewModel: RoonViewModel, modifier: Modifier = Modifier) {
         scope.launch {
             loading = true
             submitted = true
-            val res = runCatching { session.input(q) }.getOrNull()
+            val res = runCatching { session.search(q) }.getOrNull()
             stack.clear()
             if (res != null) stack.add(res)
             loading = false
@@ -233,7 +232,8 @@ fun SearchScreenV2(viewModel: RoonViewModel, modifier: Modifier = Modifier) {
                             }
                             RoonListItem(
                                 title = item.title ?: "—",
-                                subtitle = item.subtitle,
+                                // Streaming results mark artist names up as links ("[[id|Name]]").
+                                subtitle = ArtistCredits.plain(item.subtitle),
                                 imageKey = item.imageKey,
                                 fetchArt = viewModel::loadArt,
                                 modifier = rowMod,

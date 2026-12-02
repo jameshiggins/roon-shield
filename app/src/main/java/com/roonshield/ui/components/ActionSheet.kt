@@ -3,6 +3,7 @@ package com.roonshield.ui.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,7 +94,7 @@ fun ActionSheet(
     LaunchedEffect(actions, extraActions) { runCatching { focus.requestFocus() } }
 
     Box(
-        modifier = Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(onClick = onDismiss),
+        modifier = Modifier.fillMaxSize().background(Color(0xB3000000)).focusProperties { canFocus = false }.clickable(onClick = onDismiss),
         contentAlignment = Alignment.Center,
     ) {
         Column(

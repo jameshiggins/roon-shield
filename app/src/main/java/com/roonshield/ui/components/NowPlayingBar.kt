@@ -1,6 +1,10 @@
 package com.roonshield.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.shadow
+import com.roonshield.ui.theme.RoonSurfaceVariant
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,7 +42,8 @@ import com.roonshield.ui.theme.RoonSurface
 import com.roonshield.ui.theme.RoonTextPrimary
 import com.roonshield.ui.theme.RoonTextSecondary
 
-/** Persistent bottom transport bar shown across the main tabs. */
+/** What is playing, shown across the main tabs as a floating pill at the foot of the screen, the
+ *  way Android shows a toast: as wide as its words need, clear of the edges, over the page. */
 @Composable
 fun NowPlayingBar(
     zone: Zone?,
@@ -48,30 +53,50 @@ fun NowPlayingBar(
     onNext: () -> Unit,
     onOpenZones: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Shown in place of Roon's artist line, which lists every credit on the track. */
+    artist: String? = null,
 ) {
     val np = zone?.nowPlaying
     val lines = np?.twoLine ?: np?.oneLine
+    val artistLine = artist ?: lines?.line2
+    val pill = RoundedCornerShape(32.dp)
+    Box(contentAlignment = Alignment.Center, modifier = modifier.fillMaxWidth().padding(top = 2.dp, bottom = 14.dp)) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .fillMaxWidth()
-            .height(72.dp)
-            .background(RoonSurface)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = Modifier
+            .widthIn(min = 340.dp, max = 640.dp)
+            .shadow(18.dp, pill)
+            .clip(pill)
+            .background(RoonSurfaceVariant)
+            .border(1.dp, Color.White.copy(alpha = 0.10f), pill)
+            .height(60.dp)
+            .padding(horizontal = 8.dp),
     ) {
+        // Art and titles are one target (OK opens Now Playing), lit when focused: as two bare
+        // clickables they took focus twice over with nothing to show where it had gone.
+        var trackFocused by remember { mutableStateOf(false) }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .padding(end = 10.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(if (trackFocused) RoonAccent else Color.Transparent)
+                .onFocusState { trackFocused = it }
+                .clickable(onClick = onOpenNowPlaying)
+                .padding(2.dp),
+        ) {
         Box(
             modifier = Modifier
-                .size(52.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(onClick = onOpenNowPlaying),
+                .size(44.dp)
+                .clip(RoundedCornerShape(22.dp)),
         ) {
             AlbumArt(imageKey = np?.imageKey, sizePx = 128, fetch = fetchArt, modifier = Modifier)
         }
         Column(
             modifier = Modifier
-                .padding(horizontal = 14.dp)
-                .weight(1f)
-                .clickable(onClick = onOpenNowPlaying),
+                .padding(start = 12.dp, end = 16.dp)
+                .weight(1f, fill = false),
         ) {
             Text(
                 text = lines?.line1 ?: "Nothing playing",
@@ -81,15 +106,16 @@ fun NowPlayingBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (!lines?.line2.isNullOrEmpty()) {
+            if (!artistLine.isNullOrEmpty()) {
                 Text(
-                    text = lines.line2!!,
-                    color = RoonTextSecondary,
+                    text = artistLine,
+                    color = if (trackFocused) Color.White else RoonTextSecondary,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BarButton(Icons.Filled.Speaker, "Zones", onOpenZones)
@@ -101,6 +127,7 @@ fun NowPlayingBar(
             )
             BarButton(Icons.Filled.SkipNext, "Next", onNext)
         }
+    }
     }
 }
 

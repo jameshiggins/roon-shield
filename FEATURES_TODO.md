@@ -31,6 +31,31 @@ functionality from Roon's public Extension API in our own Roon-styled UI (no cop
   verified live: root/Library/Tags/Playlists contain no such node — so a same-named tag is the
   closest reachable equivalent. App-local bookmarks and the "Add to Listen Later" sheet action were
   removed; tagging happens in the Roon app.)
+- **Today's Albums as a shelf** — Home opens as a shelf of records seen spine-on
+  (`browse/ShelfView`, layout in `ShelfGeometry`): sleeves standing apart in a row, seen from close
+  up so the left show backs and the right show fronts; the selected record is in the middle,
+  pulled out and shown head-on, framed. ◀/▶ flick (hold
+  to riffle), OK opens. Shelf / Crate / Grid toggle in the header, remembered.
+- **Back covers** — `wiki/BackCoverService`: Roon serves only the front, so the shelf looks
+  the albums around the selection up on MusicBrainz and shows on the right-hand records the earliest release's "Back" scan from
+  the Cover Art Archive. Confident matches only; answers (and misses, for 30 days) cached on disk.
+  Known gaps: many albums have no scan, some scans are filed sideways, no Discogs fallback yet.
+- **Albums as a crate** — the Albums tab opens as a crate (`browse/CrateView`): front sleeve, the
+  stack behind with letter divider tabs, the flicked record lying flat in front. ◀/▶ flick, ▼
+  letter strip (◀/▶ jump dividers), OK opens. Filed A–Z by artist ("The Band" under B); an explicit
+  Sort behaves as in the grid. The whole library loads through in the background and the crate
+  stays on its record as it is filed. Crate / Grid toggle, remembered.
+- **Album & artist write-ups in browse** — beside the crate (facts + the opening of both articles)
+  and as a scrollable pane on every album / artist page (`browse/AboutPane`).
+- **Write-ups that match the record** — Wikipedia pages are classified (album / artist / song /
+  other) before use, the artist is resolved through the album's Wikidata performer, release facts
+  come from the article's infobox instead of Wikidata, and a cancelled or failed lookup is no
+  longer remembered as "no entry".
+- **Album artist, not track credits** — Now Playing and the footer show the album's artist in
+  place of Roon's track credit line (performer + writers + guests); album track rows name an artist
+  only when it isn't the album's.
+- **Search fixed** — a search must reach Roon as one request (text + reset); sent as two, every
+  query came back "No Results". Link markup in streaming results' artist names is stripped.
 - Discovery/pairing, Now Playing, Queue, Search, Zones/volume footer, silent reconnect, keep-screen-on.
 
 ## Won't do (hard Roon public-API limitations, documented in README)
@@ -47,6 +72,10 @@ functionality from Roon's public Extension API in our own Roon-styled UI (no cop
 - **Load-more / paging** for very large lists (currently loads up to ~200 items per level).
 - **Now Playing**: lyrics if/when exposed; richer metadata line from `now_playing` three-line.
 - **Listen Later**: smarter re-resolve (store artist separately for better search matching).
+- **Artist lines in Queue / history**: still Roon's raw track credits; only Now Playing and the
+  footer resolve the album's artist (one library search per album — too many for a long queue).
+- **Write-ups**: kept in memory for the run only; a disk cache would make the daily crate instant
+  on re-open and spare Wikipedia the repeat requests.
 - **Release build**: signing config + R8/proguard pass + faster cold start (debug first-frame is slow
   on the Shield).
 - **Instrumented UI tests** for the browse/action-sheet flows (unit tests cover the pure logic today).

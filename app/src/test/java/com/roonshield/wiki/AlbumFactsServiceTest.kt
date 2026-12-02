@@ -6,56 +6,59 @@ import org.junit.Test
 
 class AlbumFactsServiceTest {
 
-    private fun date(time: String, precision: Int, rank: String = "normal") =
-        """{"mainsnak":{"datavalue":{"value":{"time":"$time","precision":$precision},"type":"time"}},"rank":"$rank"}"""
-
     private fun item(id: String, rank: String = "normal") =
         """{"mainsnak":{"datavalue":{"value":{"entity-type":"item","id":"$id"},"type":"wikibase-entityid"}},"rank":"$rank"}"""
 
-    private fun claims(p577: List<String> = emptyList(), p264: List<String> = emptyList()) =
-        AlbumFactsService.parseClaims(
-            """{"entities":{"Q1":{"claims":{"P577":[${p577.joinToString(",")}],"P264":[${p264.joinToString(",")}]}}}}""",
-            "Q1",
-        )!!
+    private fun claims(p175: List<String>) =
+        AlbumFactsService.parseClaims("""{"entities":{"Q1":{"claims":{"P175":[${p175.joinToString(",")}]}}}}""", "Q1")!!
 
     @Test
-    fun `day precision date is written out in full`() {
-        assertEquals("February 14, 1972", AlbumFactsService.releaseDate(claims(listOf(date("+1972-02-14T00:00:00Z", 11)))))
+    fun `performer ids put preferred first and skip deprecated`() {
+        val c = claims(listOf(item("Q10"), item("Q20", rank = "preferred"), item("Q30", rank = "deprecated"), item("Q10")))
+        assertEquals(listOf("Q20", "Q10"), AlbumFactsService.performerIds(c))
     }
 
     @Test
-    fun `month and year precision drop what isn't known`() {
-        assertEquals("March 1973", AlbumFactsService.releaseDate(claims(listOf(date("+1973-03-00T00:00:00Z", 10)))))
-        assertEquals("1977", AlbumFactsService.releaseDate(claims(listOf(date("+1977-00-00T00:00:00Z", 9)))))
-    }
-
-    @Test
-    fun `earliest date wins over reissues, deprecated ones ignored`() {
-        val c = claims(
-            listOf(
-                date("+2011-09-26T00:00:00Z", 11),
-                date("+1960-01-01T00:00:00Z", 11, rank = "deprecated"),
-                date("+1973-03-01T00:00:00Z", 11),
-            ),
+    fun `performers carry their name and wikipedia page`() {
+        val body = """{"entities":{
+            "Q10":{"labels":{"en":{"value":"Air"}},"sitelinks":{"enwiki":{"site":"enwiki","title":"Air (French band)"}}},
+            "Q20":{"labels":{"en":{"value":"Somebody Obscure"}},"sitelinks":{}},
+            "Q30":{"labels":{}}
+        }}"""
+        assertEquals(
+            listOf(AlbumFactsService.Performer("Somebody Obscure", null), AlbumFactsService.Performer("Air", "Air (French band)")),
+            AlbumFactsService.parsePerformers(body, listOf("Q30", "Q20", "Q10")),
         )
-        assertEquals("March 1, 1973", AlbumFactsService.releaseDate(c))
     }
 
     @Test
-    fun `no dates gives null`() {
-        assertNull(AlbumFactsService.releaseDate(claims()))
+    fun `facts are read from the infobox`() {
+        val box = AlbumInfobox.fields(
+            """{{Infobox album
+              | name = Rumours
+              | released = {{start date|1977|2|4|df=yes}}
+              | genre = * [[Pop rock]]
+              * [[soft rock]]
+              | length = 39:03
+              | label = [[Warner Bros. Records|Warner Bros.]]
+              | producer = * Fleetwood Mac
+              * [[Ken Caillat]]
+              * [[Richard Dashut]]
+              }}""",
+        )
+        val facts = AlbumFactsService.factsFrom(box, "1977 studio album by Fleetwood Mac")
+        assertEquals(
+            AlbumFacts("4 February 1977", listOf("Warner Bros."), listOf("Pop rock", "Soft rock"), listOf("Fleetwood Mac", "Ken Caillat", "Richard Dashut"), "39:03"),
+            facts,
+        )
+        assertEquals("Released 4 February 1977 · Warner Bros.", facts.line)
     }
 
     @Test
-    fun `label ids put preferred first`() {
-        val c = claims(p264 = listOf(item("Q10"), item("Q20", rank = "preferred"), item("Q10")))
-        assertEquals(listOf("Q20", "Q10"), AlbumFactsService.labelIds(c))
-    }
-
-    @Test
-    fun `label names keep the requested order`() {
-        val body = """{"entities":{"Q10":{"labels":{"en":{"value":"Reprise"}}},"Q20":{"labels":{}}}}"""
-        assertEquals(listOf("Reprise"), AlbumFactsService.parseLabels(body, listOf("Q20", "Q10")))
+    fun `without an infobox date the description's year stands in`() {
+        assertEquals("1971", AlbumFactsService.factsFrom(emptyMap(), "1971 studio album by J. J. Cale").released)
+        assertNull(AlbumFactsService.factsFrom(emptyMap(), "Studio album by somebody").released)
+        assertNull(AlbumFactsService.factsFrom(emptyMap(), null).released)
     }
 
     @Test
@@ -64,6 +67,15 @@ class AlbumFactsServiceTest {
         assertEquals("Released 1972", AlbumFacts("1972", emptyList()).line)
         assertEquals("Reprise", AlbumFacts(null, listOf("Reprise")).line)
         assertNull(AlbumFacts(null, emptyList()).line)
+    }
+
+    @Test
+    fun `rows list what is known in reading order`() {
+        assertEquals(
+            listOf("Released" to "1972", "Genre" to "Folk rock, Country rock", "Length" to "37:10"),
+            AlbumFacts("1972", emptyList(), genres = listOf("Folk rock", "Country rock"), length = "37:10").rows,
+        )
+        assertEquals(emptyList<Pair<String, String>>(), AlbumFacts(null, emptyList()).rows)
     }
 
     @Test

@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.roonshield.roon.ArtistCredits
 import com.roonshield.ui.theme.RoonAccent
 import com.roonshield.ui.theme.RoonTextSecondary
 import com.roonshield.wiki.WikiEntry
@@ -47,26 +48,31 @@ import kotlinx.coroutines.launch
 sealed interface InfoSubject {
     val label: String
 
-    data class Album(val album: String, val artist: String?) : InfoSubject {
+    /** [artistLine] is who the album is by — the album's artist where known, else the track's
+     *  credits, any one of whom may be the act it's filed under. */
+    data class Album(val album: String, val artistLine: String?) : InfoSubject {
         override val label: String get() = "ALBUM"
     }
 
-    data class Artist(val name: String) : InfoSubject {
+    /** [album] / [artistLine] are the record they're playing on, which is what identifies them
+     *  when the name alone is shared with somebody else. */
+    data class Artist(val name: String, val album: String? = null, val artistLine: String? = null) : InfoSubject {
         override val label: String get() = name.uppercase()
     }
 }
 
 /** Multi-artist lines come as "A / B" or "A feat. B" — split them into individual artists. */
-internal fun splitArtists(line: String?): List<String> =
-    line?.split(" / ", " feat. ", "; ")?.map { it.trim() }?.filter { it.isNotBlank() }?.distinct()
-        ?: emptyList()
+internal fun splitArtists(line: String?): List<String> = WikipediaService.artistNames(line)
 
-/** Album first, then each performing artist (capped so the tab row stays readable). */
-internal fun buildInfoSubjects(album: String?, artistLine: String?): List<InfoSubject> {
-    val artists = splitArtists(artistLine)
+/** Album first, then the album's artist(s), then the track's other credits (capped so the tab
+ *  row stays readable). [artistLine] is the line shown on screen; [trackLine] Roon's raw credits. */
+internal fun buildInfoSubjects(album: String?, artistLine: String?, trackLine: String? = artistLine): List<InfoSubject> {
+    val record = album?.takeIf { it.isNotBlank() }
     val subjects = mutableListOf<InfoSubject>()
-    album?.takeIf { it.isNotBlank() }?.let { subjects += InfoSubject.Album(it, artists.firstOrNull()) }
-    artists.take(4).forEach { subjects += InfoSubject.Artist(it) }
+    record?.let { subjects += InfoSubject.Album(it, artistLine) }
+    val billed = splitArtists(artistLine)
+    val others = splitArtists(trackLine).filterNot { other -> billed.any { ArtistCredits.sameAct(it, other) } }
+    (billed + others).take(4).forEach { subjects += InfoSubject.Artist(it, record, artistLine) }
     return subjects
 }
 
@@ -93,8 +99,8 @@ internal fun NowPlayingInfoPanel(
     LaunchedEffect(subject) {
         loading = true
         entry = when (subject) {
-            is InfoSubject.Album -> WikipediaService.albumInfo(subject.album, subject.artist)
-            is InfoSubject.Artist -> WikipediaService.artistInfo(subject.name)
+            is InfoSubject.Album -> WikipediaService.albumInfo(subject.album, subject.artistLine)
+            is InfoSubject.Artist -> WikipediaService.artistInfo(subject.name, subject.album, subject.artistLine)
         }
         loading = false
     }

@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -48,12 +49,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.roonshield.roon.ArtistCredits
 import com.roonshield.roon.BrowseHeuristics
 import com.roonshield.roon.BrowsePage
 import com.roonshield.roon.BrowseSession
 import com.roonshield.roon.StreamingAlbums
 import com.roonshield.roon.albumKey
 import com.roonshield.roon.model.BrowseItem
+import com.roonshield.roon.model.BrowseList
+import kotlinx.coroutines.Job
+import java.io.File
 import com.roonshield.ui.RoonViewModel
 import com.roonshield.ui.components.ActionSheet
 import com.roonshield.ui.components.AlbumArt
@@ -69,7 +74,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
-enum class LibraryStyle { Grid, Circle, Tile, List }
+enum class LibraryStyle(val label: String) {
+    Grid("Grid"), Circle("Circle"), Tile("Tile"), List("List"), Crate("Crate"), Shelf("Shelf");
+
+    /** Shown as a picture of a position to flick through, rather than a scrolling list. */
+    val flicked get() = this == Crate || this == Shelf
+}
 
 /**
  * The one production browse surface for every Roon hierarchy. Owns an isolated browse session and:
@@ -97,6 +107,10 @@ fun LibraryBrowser(
     /** Titles to auto-drill through from the hierarchy root before showing the first level —
      *  e.g. ["Library", "Tags", "Listen Later"] lands on the native Roon "Listen Later" tag. */
     rootPath: List<String> = emptyList(),
+    /** Styles offered as a toggle at the root (none = no toggle). The caller owns the choice:
+     *  [onStyle] is called with the one picked, to be passed back as [style]. */
+    styleChoices: List<LibraryStyle> = emptyList(),
+    onStyle: (LibraryStyle) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     // While music plays, only non-interrupting actions (Add Next / Queue) are offered.
@@ -106,10 +120,21 @@ fun LibraryBrowser(
     // reloads this level after a reconnect while the screen itself stays mounted.
     val pairingEpoch by viewModel.pairingEpoch.collectAsState()
     val session = remember(sessionKey) { viewModel.browseSession(sessionKey, rootHierarchy) }
-    val stack = remember(sessionKey) { mutableStateListOf<BrowsePage>() }
+    // The top level opens on what it showed last time (see LevelCache) and is read again behind
+    // that; a sample that is only good for the day is stamped with the day.
+    val cacheId = remember(sessionKey) { sessionKey + rootPath.joinToString("") { ">$it" } + if (randomSample) ">sample$sampleSize" else "" }
+    val cacheStamp = if (randomSample) LocalDate.now().toEpochDay().toString() else ""
+    val stack = remember(sessionKey) {
+        if (LevelCache.dir == null) LevelCache.dir = File(viewModel.getApplication<android.app.Application>().cacheDir, "levels")
+        mutableStateListOf<BrowsePage>().apply { LevelCache.peek(cacheId, cacheStamp)?.let { add(rememberedPage(it)) } }
+    }
     val sheetStack = remember(sessionKey) { mutableStateListOf<BrowsePage>() }
     var sheetAnchor by remember(sessionKey) { mutableStateOf<BrowseItem?>(null) }
-    var loading by remember(sessionKey) { mutableStateOf(true) }
+    var loading by remember(sessionKey) { mutableStateOf(stack.isEmpty()) }
+    // Albums that came from a streaming service's library, for the Local Library filter.
+    var streamingKeys by remember(sessionKey) { mutableStateOf(LevelCache.peekKeys(STREAMING_KEYS) ?: emptySet()) }
+    // The read of the live top level, while it is under way.
+    val refreshing = remember(sessionKey) { arrayOfNulls<Job>(1) }
     var toast by remember(sessionKey) { mutableStateOf<String?>(null) }
     val firstFocus = remember(sessionKey) { FocusRequester() }
 
@@ -119,8 +144,17 @@ fun LibraryBrowser(
     }
 
     LaunchedEffect(sessionKey, pairingEpoch) {
-        loading = true
-        stack.clear(); sheetStack.clear()
+        refreshing[0] = coroutineContext[Job]
+        sheetStack.clear()
+        if (libraryFilterChips) LevelCache.keys(STREAMING_KEYS)?.let { streamingKeys = it }
+        val remembered = LevelCache.level(cacheId, cacheStamp)
+        if (remembered != null) {
+            if (stack.size != 1 || stack[0].items !== remembered) { stack.clear(); stack.add(rememberedPage(remembered)) }
+            loading = false
+        } else {
+            stack.clear()
+            loading = true
+        }
         var home = session.home()
         for (title in rootPath) {
             val match = home.items.firstOrNull { it.title.equals(title, ignoreCase = true) }
@@ -132,8 +166,25 @@ fun LibraryBrowser(
             }
             home = session.open(key)
         }
-        stack.add(if (randomSample) buildRandomSample(session, home, viewModel.streamingAlbums(), sampleSize) else home)
+        val fresh = when {
+            randomSample -> buildRandomSample(session, home, viewModel.streamingAlbums(), sampleSize)
+            // More was on show than a first read brings: read as far again before swapping it in,
+            // so the level doesn't shrink and refill in front of the viewer.
+            remembered != null && remembered.size > home.items.size -> readThrough(session, home)
+            else -> home
+        }
+        // The filter is settled before the level is shown, not a moment after it.
+        if (libraryFilterChips) {
+            val streaming = viewModel.streamingAlbums()
+            if (streaming.complete) LevelCache.putKeys(STREAMING_KEYS, streaming.keys)
+            if (streaming.complete || remembered == null) streamingKeys = streaming.keys
+        }
+        // A read that came back empty (Core away) leaves what is remembered on show.
+        if (fresh.items.isNotEmpty() || remembered == null) {
+            if (stack.size == 1) stack[0] = fresh else { stack.clear(); stack.add(fresh) }
+        }
         loading = false
+        if (randomSample && fresh.items.isNotEmpty()) LevelCache.putLevel(cacheId, cacheStamp, fresh.items)
     }
     LaunchedEffect(toast) { if (toast != null) { delay(2200); toast = null } }
     // Roon lists playlists without artwork — fill covers in from their tracks in the background.
@@ -149,9 +200,16 @@ fun LibraryBrowser(
         scope.launch { repeat(sheetStack.size) { session.back() }; sheetStack.clear(); sheetAnchor = null }
     }
     fun open(item: BrowseItem) {
-        val k = item.itemKey ?: return
         scope.launch {
             loading = true
+            // Something picked off a remembered level is found again on the live one, whose keys
+            // are the ones the Core will answer to.
+            refreshing[0]?.join()
+            val live = stack.singleOrNull()?.items?.let { now ->
+                if (now.any { it === item }) item else now.firstOrNull { it.ident() == item.ident() }
+            } ?: item
+            val k = live.itemKey
+            if (k == null) { loading = false; return@launch }
             val page = session.open(k)
             if (BrowseHeuristics.isActionList(page.items)) { sheetAnchor = item; sheetStack.add(page) } else { stack.add(page) }
             loading = false
@@ -213,18 +271,46 @@ fun LibraryBrowser(
         }
     }
     var localOnly by remember(sessionKey) { mutableStateOf(true) }
-    val excluded by produceState(initialValue = emptySet<String>(), libraryFilterChips, localOnly, pairingEpoch) {
-        value = if (libraryFilterChips && localOnly) viewModel.streamingAlbumKeys() else emptySet()
+    val excluded = if (libraryFilterChips && localOnly) streamingKeys else emptySet()
+    // Remember the level as far as it has been read: the first read, or all of it once a crate or
+    // a sort has read it through (never a part-scrolled grid over a complete one).
+    LaunchedEffect(page, extra.size, canLoadMore) {
+        if (atRoot && !randomSample && sheetStack.isEmpty() && items.isNotEmpty() && (extra.isEmpty() || !canLoadMore) &&
+            items !== LevelCache.peek(cacheId) && items.size >= (LevelCache.peek(cacheId)?.size ?: 0).coerceAtMost(page?.totalCount ?: 0)
+        ) LevelCache.putLevel(cacheId, cacheStamp, items.toList())
     }
     // A sort must cover the whole level, so eagerly page through everything while a sort is active.
     LaunchedEffect(sortMode, canLoadMore, loadingMore) {
         if (sortMode != SortMode.Default && canLoadMore && !loadingMore) loadMore()
     }
-    val sorted = applySort(items, sortMode, shuffleSeed)
-    val displayItems =
+    // A crate or shelf is filed (by artist unless a sort says otherwise) and flicked through by
+    // position.
+    val crate = atRoot && style.flicked
+    val crateIndex = remember(sessionKey) { mutableIntStateOf(0) }
+    LaunchedEffect(sortMode, shuffleSeed) { crateIndex.intValue = 0 }
+    val sorted = if (crate) remember(items, sortMode, shuffleSeed) { crateOrder(items, sortMode, shuffleSeed) } else applySort(items, sortMode, shuffleSeed)
+    val displayItems = remember(sorted, excluded, atRoot) {
         if (atRoot && excluded.isNotEmpty()) sorted.filter { albumKey(it) !in excluded } else sorted
+    }
+    // The position follows its record when the list changes under it (more of the level loading
+    // in and being filed, the library filter flipping) — except at the very front, which stays
+    // the front.
+    val anchor = remember(sessionKey) { CrateAnchor() }
+    if (crate) {
+        if (anchor.items !== displayItems) {
+            val key = anchor.key
+            val at = if (crateIndex.intValue > 0 && key != null) displayItems.indexOfFirst { it.ident() == key } else -1
+            if (at >= 0) crateIndex.intValue = at
+            anchor.items = displayItems
+        }
+        anchor.key = displayItems.getOrNull(crateIndex.intValue)?.ident()
+    }
     val sorting = sortMode != SortMode.Default && canLoadMore // still loading the full set
     val showSentinel = canLoadMore && sortMode == SortMode.Default
+    // A crate has no scroll position to trigger paging from, so it loads its level through.
+    LaunchedEffect(crate, canLoadMore, loadingMore) {
+        if (crate && canLoadMore && !loadingMore) loadMore()
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp)) {
@@ -243,14 +329,33 @@ fun LibraryBrowser(
                     ToggleChip("Full Library", selected = !localOnly) { localOnly = false }
                     Spacer(Modifier.width(12.dp))
                 }
-                if (items.isNotEmpty()) SortChip(sortMode) { showSort = true }
+                if (atRoot) {
+                    styleChoices.forEachIndexed { i, choice ->
+                        ToggleChip(choice.label, selected = style == choice) { onStyle(choice) }
+                        Spacer(Modifier.width(if (i == styleChoices.lastIndex) 12.dp else 8.dp))
+                    }
+                }
+                if (atRoot || items.isNotEmpty()) SortChip(sortMode) { if (items.isNotEmpty()) showSort = true }
             }
             Spacer(Modifier.height(12.dp))
 
             if (items.isEmpty() && !loading) {
                 Text(page?.message ?: "Nothing here.", color = RoonTextSecondary, fontSize = 14.sp)
             } else if (!atRoot && !BrowseHeuristics.looksLikeGrid(items)) {
-                DetailView(page, displayItems, viewModel, firstFocus, showSentinel, playing, ::loadMore, ::open)
+                // An album's or artist's page carries its write-up alongside: ▶ from the tracks reads it.
+                val subject = remember(page) { aboutSubject(page, items) }
+                Row(modifier = Modifier.fillMaxSize()) {
+                    DetailView(page, displayItems, viewModel, firstFocus, showSentinel, playing, ::loadMore, ::open, Modifier.weight(1f))
+                    if (subject != null) {
+                        Spacer(Modifier.width(16.dp))
+                        AboutPane(rememberAbout(subject.album, subject.artistLine, subject.knownAlbum), modifier = Modifier.width(290.dp))
+                    }
+                }
+            } else if (crate && style == LibraryStyle.Shelf) {
+                ShelfView(displayItems, crateIndex, viewModel::loadArt, firstFocus, ::open)
+            } else if (crate) {
+                val sections = remember(displayItems, sortMode) { crateSections(displayItems, sortMode) }
+                CrateView(displayItems, sections, crateIndex, viewModel::loadArt, firstFocus, ::open)
             } else {
                 GridView(displayItems, if (atRoot) style else LibraryStyle.Grid, viewModel, if (atRoot) header else null, firstFocus, showSentinel, if (atRoot) rootColumns else null, ::loadMore, ::open)
             }
@@ -305,6 +410,56 @@ fun LibraryBrowser(
             }
         }
     }
+}
+
+private const val STREAMING_KEYS = "streaming-album-keys"
+
+/** A level as last seen, for showing until it has been read again: all there is of it. */
+private fun rememberedPage(items: List<BrowseItem>) = BrowsePage(list = BrowseList(count = items.size), items = items)
+
+/** [home] with the rest of its level read in behind it. */
+private suspend fun readThrough(session: BrowseSession, home: BrowsePage): BrowsePage {
+    val all = ArrayList(home.items)
+    val seen = home.items.mapNotNullTo(HashSet()) { it.itemKey }
+    while (all.size < home.totalCount) {
+        val more = runCatching { session.page(all.size, 100) }.getOrNull().orEmpty()
+        val fresh = more.filter { it.itemKey == null || seen.add(it.itemKey) }
+        if (fresh.isEmpty()) break
+        all += fresh
+    }
+    return home.copy(items = all)
+}
+
+/** The record a crate or shelf is standing at, and the list it was last matched against. */
+private class CrateAnchor {
+    var key: String? = null
+    var items: List<BrowseItem>? = null
+}
+
+/** The style a screen was last switched to, kept across launches under [prefKey]; [default] until
+ *  one is picked (or if the stored one is no longer on offer). */
+@Composable
+fun rememberLibraryStyle(viewModel: RoonViewModel, prefKey: String, default: LibraryStyle, choices: List<LibraryStyle>): Pair<LibraryStyle, (LibraryStyle) -> Unit> {
+    val prefs = remember { viewModel.getApplication<android.app.Application>().getSharedPreferences("library_style", android.content.Context.MODE_PRIVATE) }
+    var style by remember(prefKey) {
+        mutableStateOf(choices.firstOrNull { it.name == prefs.getString(prefKey, null) } ?: default)
+    }
+    return style to { picked ->
+        style = picked
+        prefs.edit().putString(prefKey, picked.name).apply()
+    }
+}
+
+/** The Albums tab: the library as a crate to flick through, or the dense grid. */
+@Composable
+fun AlbumsScreen(viewModel: RoonViewModel, modifier: Modifier = Modifier) {
+    val choices = remember { listOf(LibraryStyle.Crate, LibraryStyle.Grid) }
+    val (style, setStyle) = rememberLibraryStyle(viewModel, "albums", LibraryStyle.Crate, choices)
+    LibraryBrowser(
+        viewModel, "albums", "albums", "Albums",
+        modifier = modifier, style = style, libraryFilterChips = true,
+        styleChoices = choices, onStyle = setStyle,
+    )
 }
 
 /** Build the "today's albums" page: windows pulled from random offsets across the level, deduped
@@ -368,10 +523,13 @@ private fun GridView(
     onLoadMore: () -> Unit,
     onOpen: (BrowseItem) -> Unit,
 ) {
+    // Keyed by what each item is, not by Roon's key for it, so the level being read again behind
+    // the screen neither rebuilds the cells nor drops the focus.
+    val keys = remember(items) { stableKeys(items) }
     if (style == LibraryStyle.List) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
             header?.let { item { it(); Spacer(Modifier.height(12.dp)) } }
-            listItemsIndexed(items, key = { index, it -> it.itemKey ?: "row-$index-${it.title.orEmpty()}" }) { index, item ->
+            listItemsIndexed(items, key = { index, _ -> keys[index] }) { index, item ->
                 RoonListItem(
                     item.title ?: "—", item.subtitle, imageKey = item.imageKey, fetchArt = viewModel::loadArt,
                     modifier = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier,
@@ -392,7 +550,7 @@ private fun GridView(
         modifier = Modifier.fillMaxSize(),
     ) {
         header?.let { item(span = { GridItemSpan(maxLineSpan) }) { it() } }
-        gridItemsIndexed(items, key = { index, it -> it.itemKey ?: "cell-$index-${it.title.orEmpty()}" }) { index, item ->
+        gridItemsIndexed(items, key = { index, _ -> keys[index] }) { index, item ->
             val focusMod = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier
             if (style == LibraryStyle.Tile && item.imageKey.isNullOrEmpty()) {
                 ColorTile(item.title ?: "—", modifier = focusMod) { onOpen(item) }
@@ -415,7 +573,7 @@ private fun LoadMoreSentinel(onLoadMore: () -> Unit) {
 }
 
 @Composable
-private fun DetailView(page: BrowsePage?, items: List<BrowseItem>, viewModel: RoonViewModel, firstFocus: FocusRequester, canLoadMore: Boolean, playing: Boolean, onLoadMore: () -> Unit, onOpen: (BrowseItem) -> Unit) {
+private fun DetailView(page: BrowsePage?, items: List<BrowseItem>, viewModel: RoonViewModel, firstFocus: FocusRequester, canLoadMore: Boolean, playing: Boolean, onLoadMore: () -> Unit, onOpen: (BrowseItem) -> Unit, modifier: Modifier = Modifier) {
     // Header "chips" are verb actions (Play Album, Shuffle, Start Radio). Everything else — tracks and
     // sub-lists, even though tracks are action_list items — renders as rows. While music plays,
     // direct-action chips that would interrupt are hidden (action_list chips open a filtered sheet).
@@ -424,8 +582,11 @@ private fun DetailView(page: BrowsePage?, items: List<BrowseItem>, viewModel: Ro
         .filter { !playing || it.hint == "action_list" || isQueueSafe(it) }
     val rows = items.filterNot { (it.hint == "action" || it.hint == "action_list") && BrowseHeuristics.isActionVerb(it.title) }
     val headerImage = page?.list?.imageKey ?: items.firstOrNull { !it.imageKey.isNullOrEmpty() }?.imageKey
+    // On an album's page a track row names its artist only when it isn't the album's: Roon's track
+    // line otherwise repeats the album artist on every row, with each track's writers appended.
+    val albumArtist = remember(page) { aboutSubject(page, items)?.takeIf { it.album != null }?.artistLine }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = modifier.fillMaxSize()) {
         if (headerImage != null || !page?.list?.subtitle.isNullOrEmpty()) {
             item {
                 Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
@@ -436,7 +597,7 @@ private fun DetailView(page: BrowsePage?, items: List<BrowseItem>, viewModel: Ro
                         Spacer(Modifier.width(20.dp))
                     }
                     Column(verticalArrangement = Arrangement.Center, modifier = Modifier.height(168.dp)) {
-                        Text(page?.list?.title ?: page?.title ?: "", color = RoonTextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(page?.list?.title ?: page?.title ?: "", color = RoonTextPrimary, fontSize = 22.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         page?.list?.subtitle?.takeIf { it.isNotEmpty() }?.let { Spacer(Modifier.height(6.dp)); Text(it, color = RoonTextSecondary, fontSize = 15.sp) }
                         if (actions.isNotEmpty()) {
                             Spacer(Modifier.height(14.dp))
@@ -460,7 +621,7 @@ private fun DetailView(page: BrowsePage?, items: List<BrowseItem>, viewModel: Ro
         }
         listItemsIndexed(rows, key = { index, it -> it.itemKey ?: "det-$index-${it.title.orEmpty()}" }) { index, row ->
             RoonListItem(
-                row.title ?: "—", row.subtitle, imageKey = row.imageKey, fetchArt = viewModel::loadArt,
+                row.title ?: "—", ArtistCredits.trackCredit(row.subtitle, albumArtist), imageKey = row.imageKey, fetchArt = viewModel::loadArt,
                 modifier = if (actions.isEmpty() && index == 0) Modifier.focusRequester(firstFocus) else Modifier,
                 onClick = { onOpen(row) },
             )

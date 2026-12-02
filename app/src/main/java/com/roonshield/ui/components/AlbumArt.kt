@@ -11,7 +11,13 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -29,6 +35,10 @@ object AlbumArtCache {
     private val cache = object : LruCache<String, ImageBitmap>(96 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap) = (value.width * value.height * 4 / 1024).coerceAtLeast(1)
     }
+
+    /** The art if it is already decoded and in memory: safe to call while composing, so a cover
+     *  seen before is there in the first frame instead of arriving a frame or two later. */
+    fun peek(imageKey: String, width: Int, height: Int): ImageBitmap? = cache.get("$imageKey@${width}x$height")
 
     suspend fun get(
         imageKey: String,
@@ -56,10 +66,22 @@ fun AlbumArt(
     showPlaceholder: Boolean = true,
     fetch: suspend (String, Int, Int) -> ByteArray?,
 ) {
-    val image by produceState<ImageBitmap?>(initialValue = null, imageKey, sizePx) {
-        value = imageKey
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { AlbumArtCache.get(it, sizePx, sizePx, fetch) }
+    val key = imageKey?.takeIf { it.isNotEmpty() }
+    val ready = remember(key, sizePx) { key?.let { AlbumArtCache.peek(it, sizePx, sizePx) } }
+    // What is on screen. Art already in memory is there from the first frame; art that has to be
+    // fetched fades in over a plain tile; and a change of cover keeps the old one up until the new
+    // one is ready, so nothing blinks.
+    var image by remember { mutableStateOf(ready) }
+    var missing by remember { mutableStateOf(false) }
+    val fade = remember { Animatable(1f) }
+    LaunchedEffect(key, sizePx) {
+        val next = ready ?: key?.let { AlbumArtCache.get(it, sizePx, sizePx, fetch) }
+        missing = next == null
+        if (next !== image) {
+            if (image == null && ready == null && next != null) fade.snapTo(0f)
+            image = next
+            fade.animateTo(1f, tween(160))
+        }
     }
     val bg = if (showPlaceholder) RoonSurfaceVariant else androidx.compose.ui.graphics.Color.Transparent
     Box(modifier = modifier.background(bg), contentAlignment = Alignment.Center) {
@@ -69,9 +91,10 @@ fun AlbumArt(
                 bitmap = img,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = fade.value },
             )
-            showPlaceholder -> Icon(
+            // Only for a record with no art, not one whose art is on its way.
+            showPlaceholder && (key == null || missing) -> Icon(
                 imageVector = Icons.Filled.MusicNote,
                 contentDescription = null,
                 tint = RoonTextSecondary,
