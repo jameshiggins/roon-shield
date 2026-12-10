@@ -31,57 +31,70 @@ object LocalAlbums {
     @Serializable
     private class Manifest(val albums: List<Entry> = emptyList())
 
+    /** [back] is what the PC found when it looked for this album's back cover and had the
+     *  picture checked (`scripts/back-covers.py`): the file's name under `backcovers/`, an empty
+     *  string for "looked, there isn't one", or absent for "not looked yet". */
     @Serializable
-    private class Entry(val artists: List<String> = emptyList(), val titles: List<String> = emptyList())
+    private class Entry(val artists: List<String> = emptyList(), val titles: List<String> = emptyList(), val back: String? = null)
+
+    /** An album on file as the index holds it: its title, and its [Entry.back]. */
+    internal class Filed(val title: String, val back: String?)
 
     private val json = Json { ignoreUnknownKeys = true }
 
     /** The albums on file, ready to be asked about. */
-    class Index internal constructor(private val byArtist: Map<String, Set<String>>, val size: Int) {
-        private val answers = ConcurrentHashMap<String, Boolean>()
+    class Index internal constructor(private val byArtist: Map<String, List<Filed>>, val size: Int) {
+        private val answers = ConcurrentHashMap<String, Any>()
 
         /** Whether [item], an album row from the library, is one of the albums on file. */
-        fun isLocal(item: BrowseItem): Boolean {
-            val title = item.title ?: return false
-            return answers.getOrPut("$title\u0000${item.subtitle.orEmpty()}") { find(norm(title), artistNames(item.subtitle)) }
+        fun isLocal(item: BrowseItem): Boolean = filed(item) != null
+
+        /** The checked back cover for [item]: its file name under `backcovers/`; an empty string
+         *  if the PC looked and there isn't one; null if it is not on file or not looked at yet. */
+        fun backFor(item: BrowseItem): String? = filed(item)?.back
+
+        private fun filed(item: BrowseItem): Filed? {
+            val title = item.title ?: return null
+            return answers.getOrPut("$title\u0000${item.subtitle.orEmpty()}") { find(norm(title), artistNames(item.subtitle)) ?: NONE } as? Filed
         }
 
-        private fun find(title: String, artists: List<String>): Boolean {
-            if (title.isEmpty()) return false
-            for (name in artists) byArtist[name]?.let { if (titleIn(title, it)) return true }
+        private fun find(title: String, artists: List<String>): Filed? {
+            if (title.isEmpty()) return null
+            for (name in artists) byArtist[name]?.let { match(title, it) }?.let { return it }
             // The credit and the folder can differ by more than spelling ("Beck with Sierra
             // Ferrell" in the folder of "Beck"): a name inside the other's will do.
             for (name in artists) {
                 if (name.length < 4) continue
-                for ((known, titles) in byArtist) {
-                    if (known.length >= 4 && (known in name || name in known) && titleIn(title, titles)) return true
+                for ((known, albums) in byArtist) {
+                    if (known.length >= 4 && (known in name || name in known)) match(title, albums)?.let { return it }
                 }
             }
-            return false
+            return null
         }
 
-        private fun titleIn(title: String, titles: Set<String>): Boolean {
-            if (title in titles) return true
-            return titles.any { other ->
+        private fun match(title: String, albums: List<Filed>): Filed? =
+            albums.firstOrNull { it.title == title } ?: albums.firstOrNull { album ->
+                val other = album.title
                 val short = if (title.length < other.length) title else other
                 val long = if (title.length < other.length) other else title
                 // As whole words, at either end or in the middle: "write about love" in "belle
                 // and sebastian write about love".
                 short.length >= 4 && (long.startsWith("$short ") || long.endsWith(" $short") || " $short " in long)
             }
-        }
+
+        private companion object { val NONE = Any() }
     }
 
     /** The index for a list as `local-albums.ps1` writes it, or null if it can't be read or names
      *  nothing (an empty list must not make the whole library look non-local). */
     fun parse(text: String): Index? = runCatching {
         val manifest = json.decodeFromString(Manifest.serializer(), text.removePrefix("﻿"))
-        val byArtist = HashMap<String, MutableSet<String>>()
+        val byArtist = HashMap<String, MutableList<Filed>>()
         for (entry in manifest.albums) {
-            val titles = entry.titles.map(::norm).filter { it.isNotEmpty() }
+            val titles = entry.titles.map(::norm).filter { it.isNotEmpty() }.distinct()
             if (titles.isEmpty()) continue
-            val names = entry.artists.flatMap { artistNames(it) }.ifEmpty { listOf("") }
-            for (name in names) byArtist.getOrPut(name) { HashSet() }.addAll(titles)
+            val names = entry.artists.flatMap { artistNames(it) }.distinct().ifEmpty { listOf("") }
+            for (name in names) byArtist.getOrPut(name) { ArrayList() }.addAll(titles.map { Filed(it, entry.back) })
         }
         if (byArtist.isEmpty()) null else Index(byArtist, manifest.albums.size)
     }.getOrNull()

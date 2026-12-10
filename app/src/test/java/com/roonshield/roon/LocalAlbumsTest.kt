@@ -64,6 +64,22 @@ class LocalAlbumsTest {
     }
 
     @Test
+    fun backCover_isWhatThePcFound_checkedNone_orNotLookedYet() {
+        val covers = LocalAlbums.parse(
+            """{"albums":[
+                {"artists":["Arcade Fire"],"titles":["Funeral (2004)","Funeral"],"back":"ab12.jpg"},
+                {"artists":["Big Thief"],"titles":["Two Hands (2019)"],"back":""},
+                {"artists":["Biosphere"],"titles":["N-Plants (2011)"]}
+            ]}""",
+        )!!
+        assertEquals("ab12.jpg", covers.backFor(album("Funeral", "Arcade Fire")))
+        assertEquals("", covers.backFor(album("Two Hands", "Big Thief")))
+        assertNull(covers.backFor(album("N-Plants", "Biosphere")))
+        assertNull(covers.backFor(album("Reflektor", "Arcade Fire")))
+        assertTrue(covers.isLocal(album("N-Plants", "Biosphere")))
+    }
+
+    @Test
     fun listThatCannotBeRead_orNamesNothing_isNoList() {
         assertNull(LocalAlbums.parse("not json"))
         assertNull(LocalAlbums.parse("""{"albums":[]}"""))

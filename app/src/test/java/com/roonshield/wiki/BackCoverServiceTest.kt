@@ -59,6 +59,46 @@ class BackCoverServiceTest {
         assertEquals("original", BackCoverService.pickRelease(body))
     }
 
+    private fun results(vararg r: String) = """{"pagination":{"items":${r.size}},"results":[${r.joinToString(",")}]}"""
+    private fun result(id: Int, title: String) = """{"id":$id,"type":"master","title":"$title","cover_image":"https://i.discogs.com/x.jpg"}"""
+    private fun images(vararg i: String) = """{"id":1,"title":"Funeral","images":[${i.joinToString(",")}]}"""
+    private fun image(type: String, uri: String, w: Int, h: Int) = """{"type":"$type","uri":"$uri","uri150":"$uri?150","width":$w,"height":$h}"""
+
+    @Test
+    fun pickDiscogsResults_takesTheAlbumByTitleAndArtist_inOrder() {
+        val body = results(
+            result(1, "Arcade Fire - Funeral (Live)"),
+            result(2, "Lil Wayne - Funeral"),
+            result(3, "Arcade Fire - Funeral"),
+            result(4, "Arcade Fire (2) - Funeral"),
+            result(5, "Arcade Fire* - Funeral"),
+        )
+        assertEquals(listOf("3", "4", "5"), BackCoverService.pickDiscogsResults(body, "Funeral", listOf("Arcade Fire")))
+        // With no artist to go by, the title alone decides.
+        assertEquals(listOf("2", "3", "4", "5"), BackCoverService.pickDiscogsResults(body, "Funeral", emptyList()))
+        assertEquals(emptyList<String>(), BackCoverService.pickDiscogsResults("not json", "Funeral", emptyList()))
+        assertEquals(emptyList<String>(), BackCoverService.pickDiscogsResults("{}", "Funeral", emptyList()))
+    }
+
+    @Test
+    fun pickBackImage_takesTheFirstSquarePictureAfterTheFront() {
+        val body = images(
+            image("primary", "front", 600, 600),
+            image("secondary", "booklet-spread", 1200, 600),
+            image("secondary", "back", 600, 594),
+            image("secondary", "label", 600, 600),
+        )
+        assertEquals("back", BackCoverService.pickBackImage(body))
+    }
+
+    @Test
+    fun pickBackImage_nullWhenThereIsOnlyAFront_orNoPictures() {
+        assertNull(BackCoverService.pickBackImage(images(image("primary", "front", 600, 600))))
+        assertNull(BackCoverService.pickBackImage(images()))
+        assertNull(BackCoverService.pickBackImage("""{"id":1}"""))
+        assertNull(BackCoverService.pickBackImage(""))
+    }
+
     @Test
     fun pickRelease_nullWhenNoReleaseHasABack() {
         assertNull(BackCoverService.pickRelease(releases(release("a", "2004", back = false))))

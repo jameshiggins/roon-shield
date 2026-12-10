@@ -39,7 +39,15 @@ functionality from Roon's public Extension API in our own Roon-styled UI (no cop
 - **Back covers** — `wiki/BackCoverService`: Roon serves only the front, so the shelf looks
   the albums around the selection up on MusicBrainz and shows on the right-hand records the earliest release's "Back" scan from
   the Cover Art Archive. Confident matches only; answers (and misses, for 30 days) cached on disk.
-  Known gaps: many albums have no scan, some scans are filed sideways, no Discogs fallback yet.
+  Where the archive has none, Discogs is asked (album master, then its first few releases), if a
+  personal token is built in: `discogs.token=...` in local.properties (gitignored). Discogs does
+  not label its pictures, so the first square one after the front is taken as the back.
+  For albums that are files in the music folder the PC does the looking ahead of time and has
+  the result checked: `scripts/back-covers.py` shows each album's candidates to Claude, which
+  picks the back (or none) and, shown it turned four ways, the upright one; the cover is saved,
+  the album's entry in `local-albums.json` is marked with it, and the app takes that first.
+  Needs `anthropic.api_key` in local.properties; each album is looked at once.
+  Known gaps (unchecked, in-app lookups only): sideways scans; a label or inner sleeve as "back".
 - **Albums as a crate** — the Albums tab opens as a crate (`browse/CrateView`): front sleeve, the
   stack behind with letter divider tabs, the flicked record lying flat in front. ◀/▶ flick, ▼
   letter strip (◀/▶ jump dividers), OK opens. Filed A–Z by artist ("The Band" under B); an explicit

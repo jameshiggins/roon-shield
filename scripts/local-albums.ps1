@@ -27,6 +27,10 @@ param(
     # The key the Shield already trusts for unattended (SYSTEM) use; ignored if it is not there.
     [string]$AdbKey = 'C:\Services\adb\adbkey',
     [string]$Ffprobe = 'C:\ffmpeg\bin\ffprobe.exe',
+    # For the back-cover check that follows the scan (back-covers.py): where its keys are kept
+    # (discogs.token, anthropic.api_key) and which Claude model looks at the pictures.
+    [string]$Properties = 'C:\Projects\roon-shield\local.properties',
+    [string]$Model = 'claude-haiku-5-5',
     [switch]$NoPush,
     [switch]$Install
 )
@@ -36,16 +40,23 @@ $TaskName = 'Roon Shield Local Albums'
 if ($Install) {
     # The task runs a copy kept with the other always-on runtime, not the one in the repo, so it
     # does not depend on which branch happens to be checked out. Re-run -Install after changing it.
-    $installed = Join-Path (Split-Path $OutFile) 'local-albums.ps1'
-    if (-not (Test-Path (Split-Path $OutFile))) { New-Item -ItemType Directory -Force (Split-Path $OutFile) | Out-Null }
+    $home_ = Split-Path $OutFile
+    $installed = Join-Path $home_ 'local-albums.ps1'
+    if (-not (Test-Path $home_)) { New-Item -ItemType Directory -Force $home_ | Out-Null }
     Copy-Item $PSCommandPath $installed -Force
+    Copy-Item (Join-Path $PSScriptRoot 'back-covers.py') (Join-Path $home_ 'back-covers.py') -Force
+    # back-covers.py gets its own Python environment: the task runs as SYSTEM, which sees none of
+    # the packages installed for a user.
+    $venv = Join-Path $home_ 'venv'
+    if (-not (Test-Path (Join-Path $venv 'Scripts\python.exe'))) { & python -m venv $venv }
+    & (Join-Path $venv 'Scripts\python.exe') -m pip install --quiet --upgrade anthropic pillow
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-        -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$installed`" -MusicRoot `"$MusicRoot`" -ShieldIp $ShieldIp -OutFile `"$OutFile`""
+        -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$installed`" -MusicRoot `"$MusicRoot`" -ShieldIp $ShieldIp -OutFile `"$OutFile`" -Properties `"$Properties`" -Model $Model"
     $triggers = @(
         (New-ScheduledTaskTrigger -Daily -At '05:20'),
         (New-ScheduledTaskTrigger -AtStartup)
     )
-    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 12) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -Settings $settings -Principal $principal -Force | Out-Null
     Write-Host "Registered scheduled task '$TaskName' (SYSTEM, daily 05:20 and at startup)."
@@ -56,6 +67,13 @@ $audio = '.flac', '.mp3', '.m4a', '.wav', '.aiff', '.aif', '.ogg', '.opus', '.ds
 $discFolder = '^(cd|disc|disk)\s*\d+$'
 $root = (Resolve-Path $MusicRoot).Path.TrimEnd('\')
 $useTags = Test-Path $Ffprobe
+
+# back-covers.py keeps its answers here, under the same key as $key below.
+$backs = @{}
+$stateFile = Join-Path (Split-Path $OutFile) 'back-covers-state.json'
+if (Test-Path $stateFile) {
+    try { (Get-Content $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $backs[$_.Name] = $_.Value } } catch { }
+}
 
 $albums = New-Object System.Collections.Generic.List[object]
 $seen = @{}
@@ -91,7 +109,12 @@ foreach ($dir in [System.IO.Directory]::EnumerateDirectories($root, '*', 'AllDir
     $key = ($artists -join '|') + '||' + ($titles -join '|')
     if ($seen.ContainsKey($key)) { continue }   # the second disc of the same album
     $seen[$key] = $true
-    $albums.Add([ordered]@{ artists = @($artists); titles = @($titles) })
+    $album = [ordered]@{ artists = @($artists); titles = @($titles) }
+    # What back-covers.py has already found for this album goes back in, so a fresh list doesn't
+    # forget it: the file's name, or "" for "looked, there isn't one".
+    $known = $backs[$key]
+    if ($null -ne $known) { $album.back = "$($known.back)" }
+    $albums.Add($album)
 }
 
 if ($albums.Count -eq 0) { throw "No albums found under $root - not replacing the list." }
@@ -109,6 +132,17 @@ if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Force $outDir | Ou
 Write-Host "$($albums.Count) local albums listed in $OutFile (tags read: $useTags)."
 
 if ($NoPush) { return }
+
+# The back-cover check, where it has been set up (-Install): it looks at any album it hasn't seen,
+# marks the list with what it finds, and does the sending itself - covers first, then the list.
+$python = Join-Path $outDir 'venv\Scripts\python.exe'
+$backCovers = Join-Path $PSScriptRoot 'back-covers.py'
+if ((Test-Path $python) -and (Test-Path $backCovers)) {
+    $env:PYTHONIOENCODING = 'utf-8'
+    & $python -u $backCovers --manifest $OutFile --properties $Properties --model $Model --shield-ip $ShieldIp --adb $Adb --adb-key $AdbKey *>> (Join-Path $outDir 'back-covers.log')
+    if ($LASTEXITCODE -eq 0) { Write-Host 'Back covers checked and sent.'; return }
+    Write-Host "back-covers.py exited $LASTEXITCODE; sending the list as it stands."
+}
 
 # adb is used the way the Nanoleaf service uses it: its own key when run as SYSTEM, which has none.
 if ((Test-Path $AdbKey) -and -not $env:ADB_VENDOR_KEYS) { $env:ADB_VENDOR_KEYS = $AdbKey }

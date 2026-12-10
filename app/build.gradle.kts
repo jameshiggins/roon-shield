@@ -1,9 +1,18 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
+
+// A personal Discogs token, for back covers the Cover Art Archive doesn't have. It is a secret,
+// so it lives in local.properties (gitignored) as `discogs.token=...`; without it the app simply
+// doesn't ask Discogs.
+val discogsToken: String = rootProject.file("local.properties").takeIf { it.exists() }
+    ?.let { file -> Properties().apply { file.inputStream().use { load(it) } }.getProperty("discogs.token") }
+    ?.trim().orEmpty()
 
 android {
     namespace = "com.roonshield"
@@ -15,6 +24,7 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "DISCOGS_TOKEN", "\"${discogsToken.replace("\\", "").replace("\"", "")}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
