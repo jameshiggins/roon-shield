@@ -62,6 +62,7 @@ import com.roonshield.roon.ConnectionState
 import com.roonshield.ui.browse.AlbumsScreen
 import com.roonshield.ui.browse.LibraryBrowser
 import com.roonshield.ui.browse.LibraryStyle
+import com.roonshield.ui.components.LocalImmersive
 import com.roonshield.ui.components.LocalNavRailFocus
 import com.roonshield.ui.components.NavRailItem
 import com.roonshield.ui.components.NowPlayingBar
@@ -228,6 +229,7 @@ private fun MainScaffold(viewModel: RoonViewModel) {
     // left edge (or Back at the top of a screen) moves focus into it and it slides in; ▶, or
     // picking a tab, moves focus out and it slides away.
     var menuOpen by remember { mutableStateOf(false) }
+    val immersive = remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val menuShift by animateDpAsState(if (menuOpen) 0.dp else -MENU_WIDTH, tween(200), label = "menu")
     val scrim by animateFloatAsState(if (menuOpen) 0.5f else 0f, tween(200), label = "scrim")
@@ -256,7 +258,10 @@ private fun MainScaffold(viewModel: RoonViewModel) {
                     // running back along a row doesn't overshoot into the menu.
                     .onKeyEvent { ev ->
                         if (ev.key != Key.DirectionLeft || ev.type != KeyEventType.KeyDown) return@onKeyEvent false
-                        if (!focusManager.moveFocus(FocusDirection.Left) && ev.nativeKeyEvent.repeatCount == 0) {
+                        // (Guarded: moving focus across a lazy grid has thrown "Release should only
+                        // be called once" from inside Compose, which took the app down mid-press.)
+                        val moved = runCatching { focusManager.moveFocus(FocusDirection.Left) }.getOrDefault(true)
+                        if (!moved && ev.nativeKeyEvent.repeatCount == 0) {
                             runCatching { firstNavFocus.requestFocus() }
                         }
                         true
@@ -264,12 +269,13 @@ private fun MainScaffold(viewModel: RoonViewModel) {
             ) {
                 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
                 Box(modifier = Modifier.weight(1f).fillMaxSize().focusRequester(screenFocus).focusRestorer().focusGroup()) {
-                    androidx.compose.runtime.CompositionLocalProvider(LocalNavRailFocus provides firstNavFocus) {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalNavRailFocus provides firstNavFocus, LocalImmersive provides immersive) {
                         Content(selected, viewModel, onSelect = { selected = it })
                     }
                 }
                 val playing = activeZone?.nowPlaying
-                NowPlayingBar(
+                // Put away while a screen has asked for the whole page (see LocalImmersive).
+                if (!immersive.value) NowPlayingBar(
                     zone = activeZone,
                     artist = rememberArtistLine(viewModel, playing?.threeLine?.line3, (playing?.twoLine ?: playing?.oneLine)?.line2),
                     fetchArt = viewModel::loadArt,
@@ -283,7 +289,7 @@ private fun MainScaffold(viewModel: RoonViewModel) {
             // Where the menu is while it is away: a tab on the left edge, the way a drawer shows
             // its handle, carrying the menu mark and the icon of the tab you are in. It slides off
             // as the menu slides on.
-            val handleShift by animateDpAsState(if (menuOpen) -HANDLE_WIDTH else 0.dp, tween(200), label = "handle")
+            val handleShift by animateDpAsState(if (menuOpen || immersive.value) -HANDLE_WIDTH else 0.dp, tween(200), label = "handle")
             val handleShape = androidx.compose.foundation.shape.RoundedCornerShape(topEnd = 14.dp, bottomEnd = 14.dp)
             Column(
                 horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,

@@ -28,7 +28,13 @@ internal fun stableKeys(items: List<BrowseItem>): List<String> {
 }
 
 @Serializable
-internal class LevelEntry(val stamp: String = "", val items: List<BrowseItem> = emptyList(), val keys: List<String> = emptyList())
+internal class LevelEntry(
+    val stamp: String = "",
+    val items: List<BrowseItem> = emptyList(),
+    val keys: List<String> = emptyList(),
+    /** How many items the level had on the Core when [items] was stored; 0 if not recorded. */
+    val total: Int = 0,
+)
 
 /**
  * The last-seen contents of the top level of each screen, kept in memory and on disk so a screen
@@ -51,7 +57,13 @@ internal object LevelCache {
     suspend fun level(id: String, stamp: String = ""): List<BrowseItem>? =
         entry(id)?.takeIf { it.stamp == stamp }?.items?.takeIf { it.isNotEmpty() }
 
-    suspend fun putLevel(id: String, stamp: String, items: List<BrowseItem>) = put(id, LevelEntry(stamp, items = items))
+    /** Whether what is remembered is the whole level, not just as far as it had been read: a
+     *  view that shows a position in the level ("12 / 3001") must not be shown a part of one. */
+    fun peekComplete(id: String, stamp: String = ""): Boolean =
+        memory[id]?.takeIf { it.stamp == stamp }?.let { it.total > 0 && it.items.size >= it.total } == true
+
+    suspend fun putLevel(id: String, stamp: String, items: List<BrowseItem>, total: Int = items.size) =
+        put(id, LevelEntry(stamp, items = items, total = total))
 
     /** A remembered set of strings, by the same rules. */
     fun peekKeys(id: String): Set<String>? = memory[id]?.keySet

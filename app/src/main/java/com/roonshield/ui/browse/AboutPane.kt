@@ -56,6 +56,7 @@ import kotlinx.coroutines.launch
  * own page, where only the artist half applies. Filled in as the lookups land; [loading] until the
  * last one has.
  */
+@kotlinx.serialization.Serializable
 internal data class About(
     val album: String?,
     val artistLine: String?,
@@ -71,19 +72,67 @@ internal data class About(
  *  shared name can't bring up somebody else's biography. */
 @Composable
 internal fun rememberAbout(album: String?, artistLine: String?, knownAlbum: String? = album): About {
-    val about by produceState(About(album, artistLine), album, artistLine, knownAlbum) {
+    val about by produceState(AboutStore.peek(album, artistLine, knownAlbum) ?: About(album, artistLine), album, artistLine, knownAlbum) {
+        // All of it at once or none of it yet: a write-up arriving a piece at a time moves
+        // whatever is laid out around it each time a piece lands.
+        value = AboutStore.peek(album, artistLine, knownAlbum) ?: About(album, artistLine)
+        if (value.loading) value = AboutStore.get(album, artistLine, knownAlbum)
+    }
+    // (The state still holds the last subject's for the frame in which the subject changes.)
+    return if (about.album == album && about.artistLine == artistLine) about
+    else AboutStore.peek(album, artistLine, knownAlbum) ?: About(album, artistLine)
+}
+
+/**
+ * Every write-up that has been looked up, kept whole in memory and on disk, so the second time a
+ * record comes up - in this run or a later one - what there is to say about it is there in the
+ * same frame as the record, with nothing left to arrive.
+ */
+internal object AboutStore {
+    /** Where write-ups are kept between runs; set once at start-up. Without it, memory only. */
+    @Volatile var dir: java.io.File? = null
+
+    private val memory = java.util.concurrent.ConcurrentHashMap<String, About>()
+    private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+    private fun key(album: String?, artistLine: String?, knownAlbum: String?) = "${album.orEmpty()}\u0000${artistLine.orEmpty()}\u0000${knownAlbum.orEmpty()}"
+
+    private fun file(key: String): java.io.File? = dir?.let { d ->
+        java.io.File(d, java.security.MessageDigest.getInstance("SHA-1").digest(key.toByteArray()).joinToString("") { "%02x".format(it) } + ".json")
+    }
+
+    /** The whole write-up if it is already in memory: safe to call while composing. */
+    fun peek(album: String?, artistLine: String?, knownAlbum: String? = album): About? = memory[key(album, artistLine, knownAlbum)]
+
+    /** The whole write-up: from memory, else from disk, else looked up (and then kept). */
+    suspend fun get(album: String?, artistLine: String?, knownAlbum: String? = album): About {
+        val key = key(album, artistLine, knownAlbum)
+        memory[key]?.let { return it }
+        val file = file(key)
+        val kept = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { file?.takeIf { it.isFile }?.let { json.decodeFromString(About.serializer(), it.readText()) } }.getOrNull()
+        }
+        if (kept != null) return memory.putIfAbsent(key, kept) ?: kept
         val artistName = WikipediaService.artistNames(artistLine).firstOrNull()
-        value = About(album, artistLine, artistName)
-        coroutineScope {
+        val found = coroutineScope {
             // The album page first: the facts and the artist lookup both start from it.
             val albumEntry = album?.let { WikipediaService.albumInfo(it, artistLine) }
-            value = value.copy(albumEntry = albumEntry)
             val facts = async { album?.let { AlbumFactsService.albumFacts(it, artistLine) } }
             val artist = async { artistName?.let { WikipediaService.artistInfo(it, knownAlbum, artistLine) } }
-            value = value.copy(facts = facts.await(), artistEntry = artist.await(), loading = false)
+            About(album, artistLine, artistName, facts.await(), albumEntry, artist.await(), loading = false)
         }
+        memory[key] = found
+        // Nothing at all may only mean the network was away: that is not kept past this run.
+        if (found.facts != null || found.albumEntry != null || found.artistEntry != null) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    file?.parentFile?.mkdirs()
+                    file?.writeText(json.encodeToString(About.serializer(), found))
+                }
+            }
+        }
+        return found
     }
-    return about
 }
 
 /** Whose write-up a detail level calls for. [album] is null on an artist's own page, where

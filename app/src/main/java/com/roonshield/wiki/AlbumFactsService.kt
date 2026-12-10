@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit
 private const val AREA = "AlbumFacts"
 
 /** The release facts of an album, as its Wikipedia article's infobox gives them. */
+@kotlinx.serialization.Serializable
 data class AlbumFacts(
     val released: String?,
     val labels: List<String>,

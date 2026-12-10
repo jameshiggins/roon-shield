@@ -18,6 +18,7 @@ private const val AREA = "Wiki"
 
 /** [wikidataId] is the page's linked Wikidata item (e.g. "Q537983"), when it has one;
  *  [description] is Wikipedia's one-line short description ("1971 studio album by J. J. Cale"). */
+@kotlinx.serialization.Serializable
 data class WikiEntry(
     val title: String,
     val extract: String,

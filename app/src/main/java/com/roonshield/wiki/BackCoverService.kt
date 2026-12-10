@@ -114,6 +114,20 @@ object BackCoverService {
         }
     }
 
+    /** What the PC found of the inside of an album's case, as image bytes: the disc, and a
+     *  booklet page or inner sleeve. Only for albums on file, and only what was found. */
+    suspend fun inside(album: String, artist: String?): Pair<ByteArray?, ByteArray?> = withContext(Dispatchers.IO) {
+        val (disc, booklet) = LocalAlbums.current()?.insideFor(BrowseItem(title = album, subtitle = artist)) ?: (null to null)
+        val folder = LocalAlbums.file?.parentFile?.let { File(it, "backcovers") }
+        fun read(name: String?) = name?.let { n -> folder?.let { File(it, n) } }?.takeIf { it.length() > 0 }?.let { runCatching { it.readBytes() }.getOrNull() }
+        read(disc) to read(booklet)
+    }
+
+    /** One of the PC's pictures by its file name (a booklet page, say), as image bytes. */
+    suspend fun picture(name: String): ByteArray? = withContext(Dispatchers.IO) {
+        LocalAlbums.file?.parentFile?.let { File(File(it, "backcovers"), name) }?.takeIf { it.length() > 0 }?.let { runCatching { it.readBytes() }.getOrNull() }
+    }
+
     private suspend fun lookUp(clean: String, artists: List<String>): ByteArray? {
         val group = pickGroup(askMusicBrainz("release-group/", "query" to groupQuery(clean, artists.firstOrNull()), "limit" to "8"), clean, artists)
             ?: return null

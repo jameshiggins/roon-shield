@@ -36,8 +36,13 @@ class LevelCacheTest {
         assertSame(items, LevelCache.peek("test-level", "day1"))
         assertNull(LevelCache.peek("test-level", "day2"))
         assertNull(LevelCache.level("never-stored"))
+        // Whole when stored with nothing said of a total; part of a level when the Core had more.
+        assertEquals(true, LevelCache.peekComplete("test-level", "day1"))
+        LevelCache.putLevel("test-part", "", items, total = 3001)
+        assertEquals(false, LevelCache.peekComplete("test-part"))
+        assertEquals(false, LevelCache.peekComplete("never-stored"))
         // Written where a later run will find it.
-        assertEquals(1, dir.listFiles()!!.count { it.name.endsWith(".json") })
+        assertEquals(2, dir.listFiles()!!.count { it.name.endsWith(".json") })
 
         LevelCache.putKeys("test-keys", setOf("a|b", "c|d"))
         assertEquals(setOf("a|b", "c|d"), LevelCache.keys("test-keys"))

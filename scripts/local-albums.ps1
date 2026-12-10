@@ -113,7 +113,12 @@ foreach ($dir in [System.IO.Directory]::EnumerateDirectories($root, '*', 'AllDir
     # What back-covers.py has already found for this album goes back in, so a fresh list doesn't
     # forget it: the file's name, or "" for "looked, there isn't one".
     $known = $backs[$key]
-    if ($null -ne $known) { $album.back = "$($known.back)" }
+    if ($null -ne $known) {
+        $album.back = "$($known.back)"
+        if ($known.disc) { $album.disc = "$($known.disc)" }
+        if ($known.booklet) { $album.booklet = "$($known.booklet)" }
+        if ($known.pages) { $album.pages = @($known.pages) }
+    }
     $albums.Add($album)
 }
 

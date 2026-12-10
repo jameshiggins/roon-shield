@@ -35,10 +35,19 @@ object LocalAlbums {
      *  picture checked (`scripts/back-covers.py`): the file's name under `backcovers/`, an empty
      *  string for "looked, there isn't one", or absent for "not looked yet". */
     @Serializable
-    private class Entry(val artists: List<String> = emptyList(), val titles: List<String> = emptyList(), val back: String? = null)
+    private class Entry(
+        val artists: List<String> = emptyList(),
+        val titles: List<String> = emptyList(),
+        val back: String? = null,
+        /** Likewise the disc itself, and something from inside the case (booklet, inner sleeve). */
+        val disc: String? = null,
+        val booklet: String? = null,
+        /** The booklet's pages (or a record's inserts and inner sleeves), in reading order. */
+        val pages: List<String> = emptyList(),
+    )
 
     /** An album on file as the index holds it: its title, and its [Entry.back]. */
-    internal class Filed(val title: String, val back: String?)
+    internal class Filed(val title: String, val back: String?, val disc: String?, val booklet: String?, val pages: List<String>)
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -52,6 +61,14 @@ object LocalAlbums {
         /** The checked back cover for [item]: its file name under `backcovers/`; an empty string
          *  if the PC looked and there isn't one; null if it is not on file or not looked at yet. */
         fun backFor(item: BrowseItem): String? = filed(item)?.back
+
+        /** The files, under `backcovers/`, of the pictures of what is inside [item]'s case: the
+         *  disc and a booklet page or inner sleeve. Either may be null (none found, or not looked). */
+        fun insideFor(item: BrowseItem): Pair<String?, String?> =
+            filed(item).let { it?.disc?.takeIf(String::isNotEmpty) to it?.booklet?.takeIf(String::isNotEmpty) }
+
+        /** The files of [item]'s booklet pages, in order; empty when there is no booklet on file. */
+        fun pagesFor(item: BrowseItem): List<String> = filed(item)?.pages.orEmpty()
 
         private fun filed(item: BrowseItem): Filed? {
             val title = item.title ?: return null
@@ -94,7 +111,7 @@ object LocalAlbums {
             val titles = entry.titles.map(::norm).filter { it.isNotEmpty() }.distinct()
             if (titles.isEmpty()) continue
             val names = entry.artists.flatMap { artistNames(it) }.distinct().ifEmpty { listOf("") }
-            for (name in names) byArtist.getOrPut(name) { ArrayList() }.addAll(titles.map { Filed(it, entry.back) })
+            for (name in names) byArtist.getOrPut(name) { ArrayList() }.addAll(titles.map { Filed(it, entry.back, entry.disc, entry.booklet, entry.pages) })
         }
         if (byArtist.isEmpty()) null else Index(byArtist, manifest.albums.size)
     }.getOrNull()

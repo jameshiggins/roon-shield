@@ -196,28 +196,38 @@ fun NowPlayingScreenV2(viewModel: RoonViewModel, modifier: Modifier = Modifier) 
                         }
                         Spacer(Modifier.height(gap)) // photo -> title
                     }
-                    AutoSizeText(
-                        text = lines?.line1 ?: "Nothing playing",
-                        color = Color.White,
-                        maxFontSize = 32.sp,
-                        minFontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    artistLine?.takeIf { it.isNotEmpty() }?.let {
-                        Spacer(Modifier.height(gap)) // title -> artist (same gap)
+                    // Every line below the photo has a slot of fixed height, filled or not. The
+                    // photo takes what height is left, so a line that changed height - a long
+                    // title set in smaller type, the release line arriving a moment after the
+                    // rest, a track with no album - resized the photo each time.
+                    Box(modifier = Modifier.fillMaxWidth().height(42.dp), contentAlignment = Alignment.CenterEnd) {
                         AutoSizeText(
-                            text = it,
-                            color = Color.White.copy(alpha = 0.85f),
-                            maxFontSize = 18.sp,
-                            minFontSize = 11.sp,
-                            fontWeight = FontWeight.Normal,
+                            text = lines?.line1 ?: "Nothing playing",
+                            color = Color.White,
+                            maxFontSize = 32.sp,
+                            minFontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    lines?.line3?.takeIf { it.isNotEmpty() }?.let {
-                        Spacer(Modifier.height(metaGap))
-                        Text(it, color = RoonTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
+                    Spacer(Modifier.height(gap)) // title -> artist (same gap)
+                    Box(modifier = Modifier.fillMaxWidth().height(26.dp), contentAlignment = Alignment.CenterEnd) {
+                        artistLine?.takeIf { it.isNotEmpty() }?.let {
+                            AutoSizeText(
+                                text = it,
+                                color = Color.White.copy(alpha = 0.85f),
+                                maxFontSize = 18.sp,
+                                minFontSize = 11.sp,
+                                fontWeight = FontWeight.Normal,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(metaGap))
+                    Box(modifier = Modifier.fillMaxWidth().height(20.dp), contentAlignment = Alignment.CenterEnd) {
+                        lines?.line3?.takeIf { it.isNotEmpty() }?.let {
+                            Text(it, color = RoonTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
+                        }
                     }
                     // Release date + label (Roon doesn't expose either; looked up per album).
                     val album = lines?.line3?.takeIf { it.isNotBlank() }
@@ -225,9 +235,11 @@ fun NowPlayingScreenV2(viewModel: RoonViewModel, modifier: Modifier = Modifier) 
                         value = null // never leave the previous album's facts under a new one
                         value = album?.let { AlbumFactsService.albumFacts(it, artistLine) }
                     }
-                    facts?.line?.let {
-                        Spacer(Modifier.height(metaGap))
-                        Text(it, color = RoonTextSecondary.copy(alpha = 0.8f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
+                    Spacer(Modifier.height(metaGap))
+                    Box(modifier = Modifier.fillMaxWidth().height(18.dp), contentAlignment = Alignment.CenterEnd) {
+                        facts?.line?.let {
+                            Text(it, color = RoonTextSecondary.copy(alpha = 0.8f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
+                        }
                     }
                 }
 
@@ -334,10 +346,13 @@ private fun Scrubber(position: Int, length: Int, onSeek: (Int) -> Unit, onPlayPa
     var focused by remember { mutableStateOf(false) }
     val progress = if (length > 0) (position.toFloat() / length).coerceIn(0f, 1f) else 0f
     Column(modifier = Modifier.fillMaxWidth()) {
+        // The bar thickens when it has the focus, inside a slot that is always the thicker size:
+        // growing the slot itself took the difference out of the artist photo above it.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (focused) 8.dp else 5.dp)
+                .height(8.dp)
+                .padding(vertical = if (focused) 0.dp else 1.5.dp)
                 .clip(CircleShape)
                 .background(Color.White.copy(alpha = 0.18f))
                 .onFocusState { focused = it }

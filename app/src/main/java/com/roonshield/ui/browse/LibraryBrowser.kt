@@ -128,10 +128,13 @@ fun LibraryBrowser(
     val stack = remember(sessionKey) {
         val app = viewModel.getApplication<android.app.Application>()
         if (LevelCache.dir == null) LevelCache.dir = File(app.cacheDir, "levels")
+        if (AboutStore.dir == null) AboutStore.dir = File(app.cacheDir, "about")
         if (LocalAlbums.file == null) LocalAlbums.file = app.getExternalFilesDir(null)?.let { File(it, "local-albums.json") }
         mutableStateListOf<BrowsePage>().apply {
             // (A filtered screen waits for its filter: see the load below.)
-            if (!libraryFilterChips || LocalAlbums.peek() != null || LevelCache.peekKeys(STREAMING_KEYS) != null) LevelCache.peek(cacheId, cacheStamp)?.let { add(rememberedPage(it)) }
+            if ((!libraryFilterChips || LocalAlbums.peek() != null || LevelCache.peekKeys(STREAMING_KEYS) != null) &&
+                (!style.flicked || LevelCache.peekComplete(cacheId, cacheStamp))
+            ) LevelCache.peek(cacheId, cacheStamp)?.let { add(rememberedPage(it)) }
         }
     }
     val sheetStack = remember(sessionKey) { mutableStateListOf<BrowsePage>() }
@@ -160,7 +163,11 @@ fun LibraryBrowser(
         val remembered = LevelCache.level(cacheId, cacheStamp)
         // A filtered screen isn't shown from memory until its filter is known too: the level
         // appearing whole and then thinning out reads as the library being indexed again.
-        val showRemembered = remembered != null && (!libraryFilterChips || index != null || LevelCache.peekKeys(STREAMING_KEYS) != null)
+        // Nor is a crate or shelf, which shows a place in the level ("12 / 3001"), shown a level
+        // that was only part read: it would open on one count and climb to another.
+        val showRemembered = remembered != null &&
+            (!libraryFilterChips || index != null || LevelCache.peekKeys(STREAMING_KEYS) != null) &&
+            (!style.flicked || LevelCache.peekComplete(cacheId, cacheStamp))
         if (showRemembered && remembered != null) {
             if (stack.size != 1 || stack[0].items !== remembered) { stack.clear(); stack.add(rememberedPage(remembered)) }
             loading = false
@@ -183,7 +190,8 @@ fun LibraryBrowser(
             randomSample -> buildRandomSample(session, home, index, if (index == null) viewModel.streamingAlbums() else null, sampleSize)
             // More was on show than a first read brings: read as far again before swapping it in,
             // so the level doesn't shrink and refill in front of the viewer.
-            remembered != null && remembered.size > home.items.size -> readThrough(session, home)
+            // A crate or shelf is read to the end before it is shown, for the same reason.
+            style.flicked || (remembered != null && remembered.size > home.items.size) -> readThrough(session, home)
             else -> home
         }
         // The filter is settled before the level is shown, not a moment after it.
@@ -197,7 +205,9 @@ fun LibraryBrowser(
             if (stack.size == 1) stack[0] = fresh else { stack.clear(); stack.add(fresh) }
         }
         loading = false
-        if (randomSample && fresh.items.isNotEmpty()) LevelCache.putLevel(cacheId, cacheStamp, fresh.items)
+        if (fresh.items.isNotEmpty() && (randomSample || fresh.items.size >= fresh.totalCount)) {
+            LevelCache.putLevel(cacheId, cacheStamp, fresh.items, if (randomSample) fresh.items.size else fresh.totalCount)
+        }
     }
     LaunchedEffect(toast) { if (toast != null) { delay(2200); toast = null } }
     // Roon lists playlists without artwork — fill covers in from their tracks in the background.
@@ -257,7 +267,11 @@ fun LibraryBrowser(
     val atRoot = stack.size <= 1
 
     // Load-more paging: Roon lists can be thousands of items; we load a window and append on demand.
+    // What has been read on belongs to the page it was read on from. When another takes that
+    // page's place (the level remembered from last time, or read afresh after a reconnect) it is
+    // not carried over: added to a page that already held the whole level, it doubled the count.
     val extra = remember(sessionKey) { mutableStateListOf<BrowseItem>() }
+    var extraOf by remember(sessionKey) { mutableStateOf<BrowsePage?>(null) }
     var loadingMore by remember(sessionKey) { mutableStateOf(false) }
     var reachedEnd by remember(sessionKey) { mutableStateOf(false) }
     var sortMode by remember(sessionKey) { mutableStateOf(SortMode.Default) }
@@ -267,8 +281,11 @@ fun LibraryBrowser(
         extra.clear(); loadingMore = false; reachedEnd = false; showSort = false
         sortMode = SortMode.Default
     }
+    LaunchedEffect(page) {
+        if (extraOf !== page) { extra.clear(); reachedEnd = false }
+    }
     val baseItems = page?.items ?: emptyList()
-    val items = if (extra.isEmpty()) baseItems else baseItems + extra
+    val items = if (extra.isEmpty() || extraOf !== page) baseItems else baseItems + extra
     val canLoadMore = page != null && !reachedEnd && items.size < page.totalCount
     fun loadMore() {
         val p = page ?: return
@@ -279,7 +296,11 @@ fun LibraryBrowser(
             // Drop any items we already have (guards against offset overlap -> duplicate keys / loops).
             val seen = HashSet<String>().apply { items.forEach { it.itemKey?.let(::add) } }
             val fresh = more.filter { it.itemKey == null || seen.add(it.itemKey) }
-            if (fresh.isEmpty()) reachedEnd = true else extra.addAll(fresh)
+            // Only if the page read on from is still the one on show.
+            if (stack.lastOrNull() === p) {
+                if (extraOf !== p) { extra.clear(); extraOf = p }
+                if (fresh.isEmpty()) reachedEnd = true else extra.addAll(fresh)
+            }
             loadingMore = false
         }
     }
@@ -290,7 +311,7 @@ fun LibraryBrowser(
     LaunchedEffect(page, extra.size, canLoadMore) {
         if (atRoot && !randomSample && sheetStack.isEmpty() && items.isNotEmpty() && (extra.isEmpty() || !canLoadMore) &&
             items !== LevelCache.peek(cacheId) && items.size >= (LevelCache.peek(cacheId)?.size ?: 0).coerceAtMost(page?.totalCount ?: 0)
-        ) LevelCache.putLevel(cacheId, cacheStamp, items.toList())
+        ) LevelCache.putLevel(cacheId, cacheStamp, items.toList(), page?.totalCount ?: items.size)
     }
     // A sort must cover the whole level, so eagerly page through everything while a sort is active.
     LaunchedEffect(sortMode, canLoadMore, loadingMore) {

@@ -188,6 +188,14 @@ internal fun CrateView(
     val settled by produceState(current, current) { delay(SETTLE_MS); value = current }
     val subject = items[settled.coerceIn(0, last)]
     val about = rememberAbout(subject.title, subject.subtitle)
+    // What is already known about the record in front shows at once, flicking or not; only a
+    // lookup waits for the flicking to stop.
+    val shownAbout = AboutStore.peek(items[current].title, items[current].subtitle) ?: about.takeIf { settled == current && !it.loading }
+    // The records either side are looked up ahead of being reached, nearest first.
+    LaunchedEffect(items, settled) {
+        val around = (settled - 5).coerceAtLeast(0)..(settled + 5).coerceAtMost(last)
+        for (k in around.sortedBy { abs(it - settled) }) runCatching { AboutStore.get(items[k].title, items[k].subtitle) }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -251,7 +259,7 @@ internal fun CrateView(
             CrateInfo(
                 item = items[current],
                 position = "${current + 1} / ${items.size}",
-                about = about.takeIf { settled == current },
+                about = shownAbout,
                 modifier = Modifier.width(330.dp).fillMaxHeight().padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
             )
         }
