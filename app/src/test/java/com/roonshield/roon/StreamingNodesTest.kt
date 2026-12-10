@@ -41,4 +41,15 @@ class StreamingNodesTest {
             albumKey(BrowseItem(title = " kind  of blue ", subtitle = "MILES DAVIS")),
         )
     }
+
+    @Test fun `album keys read through the link markup of a streaming list`() {
+        assertEquals(
+            albumKey(BrowseItem(title = "Kind of Blue", subtitle = "Miles Davis")),
+            albumKey(BrowseItem(title = "Kind of Blue", subtitle = "[[5521|Miles Davis]]")),
+        )
+        assertEquals(
+            albumKey(BrowseItem(title = "Ride Lonesome", subtitle = "Beck with Sierra Ferrell")),
+            albumKey(BrowseItem(title = "Ride Lonesome", subtitle = "[[78714|Beck]] with [[99|Sierra Ferrell]]")),
+        )
+    }
 }

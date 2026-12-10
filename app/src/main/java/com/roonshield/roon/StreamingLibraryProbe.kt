@@ -10,7 +10,14 @@ fun albumKey(item: BrowseItem): String =
     "${normalize(item.title)}|${normalize(item.subtitle)}"
 
 private val SPACES = Regex("\\s+")
-private fun normalize(text: String?): String = text.orEmpty().trim().lowercase().replace(SPACES, " ")
+
+/** Roon marks artist names up as links in a streaming service's lists ("[[82810|David Bowie]]")
+ *  and not in the library's own ("David Bowie"). Left in, no streaming album ever matched its
+ *  library row, and the local filter let nearly everything through. */
+private val LINK = Regex("""\[\[[^|\]]*\|([^\]]*)]]""")
+
+private fun normalize(text: String?): String =
+    text.orEmpty().replace(LINK, "$1").trim().lowercase().replace(SPACES, " ")
 
 /**
  * The albums that came into the library from a streaming service, plus whether that list can be

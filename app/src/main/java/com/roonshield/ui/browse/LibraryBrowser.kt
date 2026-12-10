@@ -53,6 +53,7 @@ import com.roonshield.roon.ArtistCredits
 import com.roonshield.roon.BrowseHeuristics
 import com.roonshield.roon.BrowsePage
 import com.roonshield.roon.BrowseSession
+import com.roonshield.roon.LocalAlbums
 import com.roonshield.roon.StreamingAlbums
 import com.roonshield.roon.albumKey
 import com.roonshield.roon.model.BrowseItem
@@ -122,16 +123,23 @@ fun LibraryBrowser(
     val session = remember(sessionKey) { viewModel.browseSession(sessionKey, rootHierarchy) }
     // The top level opens on what it showed last time (see LevelCache) and is read again behind
     // that; a sample that is only good for the day is stamped with the day.
-    val cacheId = remember(sessionKey) { sessionKey + rootPath.joinToString("") { ">$it" } + if (randomSample) ">sample$sampleSize" else "" }
+    val cacheId = remember(sessionKey) { CACHE_VERSION + sessionKey + rootPath.joinToString("") { ">$it" } + if (randomSample) ">sample$sampleSize" else "" }
     val cacheStamp = if (randomSample) LocalDate.now().toEpochDay().toString() else ""
     val stack = remember(sessionKey) {
-        if (LevelCache.dir == null) LevelCache.dir = File(viewModel.getApplication<android.app.Application>().cacheDir, "levels")
-        mutableStateListOf<BrowsePage>().apply { LevelCache.peek(cacheId, cacheStamp)?.let { add(rememberedPage(it)) } }
+        val app = viewModel.getApplication<android.app.Application>()
+        if (LevelCache.dir == null) LevelCache.dir = File(app.cacheDir, "levels")
+        if (LocalAlbums.file == null) LocalAlbums.file = app.getExternalFilesDir(null)?.let { File(it, "local-albums.json") }
+        mutableStateListOf<BrowsePage>().apply {
+            // (A filtered screen waits for its filter: see the load below.)
+            if (!libraryFilterChips || LocalAlbums.peek() != null || LevelCache.peekKeys(STREAMING_KEYS) != null) LevelCache.peek(cacheId, cacheStamp)?.let { add(rememberedPage(it)) }
+        }
     }
     val sheetStack = remember(sessionKey) { mutableStateListOf<BrowsePage>() }
     var sheetAnchor by remember(sessionKey) { mutableStateOf<BrowseItem?>(null) }
     var loading by remember(sessionKey) { mutableStateOf(stack.isEmpty()) }
-    // Albums that came from a streaming service's library, for the Local Library filter.
+    // What "local" means: the albums the PC lists as files in the music folder, when it has sent
+    // its list (see LocalAlbums); failing that, everything not in a streaming service's library.
+    var localIndex by remember(sessionKey) { mutableStateOf(LocalAlbums.peek()) }
     var streamingKeys by remember(sessionKey) { mutableStateOf(LevelCache.peekKeys(STREAMING_KEYS) ?: emptySet()) }
     // The read of the live top level, while it is under way.
     val refreshing = remember(sessionKey) { arrayOfNulls<Job>(1) }
@@ -146,9 +154,14 @@ fun LibraryBrowser(
     LaunchedEffect(sessionKey, pairingEpoch) {
         refreshing[0] = coroutineContext[Job]
         sheetStack.clear()
-        if (libraryFilterChips) LevelCache.keys(STREAMING_KEYS)?.let { streamingKeys = it }
+        val index = LocalAlbums.current()
+        localIndex = index
+        if (libraryFilterChips && index == null) LevelCache.keys(STREAMING_KEYS)?.let { streamingKeys = it }
         val remembered = LevelCache.level(cacheId, cacheStamp)
-        if (remembered != null) {
+        // A filtered screen isn't shown from memory until its filter is known too: the level
+        // appearing whole and then thinning out reads as the library being indexed again.
+        val showRemembered = remembered != null && (!libraryFilterChips || index != null || LevelCache.peekKeys(STREAMING_KEYS) != null)
+        if (showRemembered && remembered != null) {
             if (stack.size != 1 || stack[0].items !== remembered) { stack.clear(); stack.add(rememberedPage(remembered)) }
             loading = false
         } else {
@@ -167,20 +180,20 @@ fun LibraryBrowser(
             home = session.open(key)
         }
         val fresh = when {
-            randomSample -> buildRandomSample(session, home, viewModel.streamingAlbums(), sampleSize)
+            randomSample -> buildRandomSample(session, home, index, if (index == null) viewModel.streamingAlbums() else null, sampleSize)
             // More was on show than a first read brings: read as far again before swapping it in,
             // so the level doesn't shrink and refill in front of the viewer.
             remembered != null && remembered.size > home.items.size -> readThrough(session, home)
             else -> home
         }
         // The filter is settled before the level is shown, not a moment after it.
-        if (libraryFilterChips) {
+        if (libraryFilterChips && index == null) {
             val streaming = viewModel.streamingAlbums()
             if (streaming.complete) LevelCache.putKeys(STREAMING_KEYS, streaming.keys)
-            if (streaming.complete || remembered == null) streamingKeys = streaming.keys
+            if (streaming.complete || !showRemembered) streamingKeys = streaming.keys
         }
         // A read that came back empty (Core away) leaves what is remembered on show.
-        if (fresh.items.isNotEmpty() || remembered == null) {
+        if (fresh.items.isNotEmpty() || !showRemembered) {
             if (stack.size == 1) stack[0] = fresh else { stack.clear(); stack.add(fresh) }
         }
         loading = false
@@ -289,8 +302,14 @@ fun LibraryBrowser(
     val crateIndex = remember(sessionKey) { mutableIntStateOf(0) }
     LaunchedEffect(sortMode, shuffleSeed) { crateIndex.intValue = 0 }
     val sorted = if (crate) remember(items, sortMode, shuffleSeed) { crateOrder(items, sortMode, shuffleSeed) } else applySort(items, sortMode, shuffleSeed)
-    val displayItems = remember(sorted, excluded, atRoot) {
-        if (atRoot && excluded.isNotEmpty()) sorted.filter { albumKey(it) !in excluded } else sorted
+    val local = localIndex.takeIf { libraryFilterChips && localOnly }
+    val displayItems = remember(sorted, excluded, atRoot, local) {
+        when {
+            !atRoot -> sorted
+            local != null -> sorted.filter(local::isLocal)
+            excluded.isNotEmpty() -> sorted.filter { albumKey(it) !in excluded }
+            else -> sorted
+        }
     }
     // The position follows its record when the list changes under it (more of the level loading
     // in and being filed, the library filter flipping) — except at the very front, which stays
@@ -412,7 +431,11 @@ fun LibraryBrowser(
     }
 }
 
-private const val STREAMING_KEYS = "streaming-album-keys"
+/** Bumped when what is remembered would be wrong to show: v2, when the local filter began to
+ *  match streaming albums at all (their keys, and samples picked without them, were bad); v3,
+ *  when "local" came to mean the PC's list of files, which a day's sample must be picked by. */
+private const val CACHE_VERSION = "v3|"
+private const val STREAMING_KEYS = CACHE_VERSION + "streaming-album-keys"
 
 /** A level as last seen, for showing until it has been read again: all there is of it. */
 private fun rememberedPage(items: List<BrowseItem>) = BrowsePage(list = BrowseList(count = items.size), items = items)
@@ -463,18 +486,19 @@ fun AlbumsScreen(viewModel: RoonViewModel, modifier: Modifier = Modifier) {
 }
 
 /** Build the "today's albums" page: windows pulled from random offsets across the level, deduped
- *  and shuffled, excluding streaming-service library albums so only the local library shows.
+ *  and shuffled, keeping only the local library: the albums [local] lists, or without a list,
+ *  everything not in a [streaming] service's library.
  *  Seeded by the calendar day, so the selection is the same all day (and across reconnects) and
  *  rolls over to a fresh one each morning.
  *
  *  Local-only is a hard rule here: if the streaming albums could not be read in full, the page
  *  says so instead of showing a sample that might include them. */
-private suspend fun buildRandomSample(session: BrowseSession, home: BrowsePage, streaming: StreamingAlbums, sampleSize: Int): BrowsePage {
-    if (!streaming.complete) {
-        return BrowsePage(message = "Can't pick today's local albums yet: ${streaming.problem ?: "the streaming library couldn't be read"}. Leave Home and come back to try again.")
+private suspend fun buildRandomSample(session: BrowseSession, home: BrowsePage, local: LocalAlbums.Index?, streaming: StreamingAlbums?, sampleSize: Int): BrowsePage {
+    if (local == null && streaming?.complete != true) {
+        return BrowsePage(message = "Can't pick today's local albums yet: ${streaming?.problem ?: "the streaming library couldn't be read"}. Leave Home and come back to try again.")
     }
-    val excluded = streaming.keys
-    fun keep(item: BrowseItem) = albumKey(item) !in excluded
+    val excluded = streaming?.keys.orEmpty()
+    fun keep(item: BrowseItem) = local?.isLocal(item) ?: (albumKey(item) !in excluded)
     fun pageOf(items: List<BrowseItem>) =
         if (items.isEmpty()) BrowsePage(message = "No local albums found in the Roon library.")
         else BrowsePage(list = home.list?.copy(count = items.size), items = items, level = 0)

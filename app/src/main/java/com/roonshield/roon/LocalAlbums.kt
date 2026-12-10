@@ -1,0 +1,137 @@
+package com.roonshield.roon
+
+import com.roonshield.roon.model.BrowseItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.text.Normalizer
+import java.util.concurrent.ConcurrentHashMap
+
+private const val AREA = "LocalAlbums"
+
+/**
+ * Which albums in the Roon library are files in the music folder.
+ *
+ * Roon's Extension API does not say where an album is stored, and working it out from the other
+ * side — everything that is not in a streaming service's favourites — misses every streaming album
+ * that was added to the library without being favourited. So the fact comes from the files: the PC
+ * that serves the music folder lists the albums in it (`scripts/local-albums.ps1`) and puts the
+ * list in this app's files folder. An album is local when that list has it.
+ *
+ * The list names albums by their folders and tags; Roon names them from its own metadata. The two
+ * mostly agree, and [Index.isLocal] is forgiving about the rest (accents, punctuation, editions in
+ * brackets, "Vol." against "Volume", a title that carries the artist's name in one and not the
+ * other). A wrong "local" needs the same artist and a title one contains the other of, so it is
+ * another edition of a record that is on the shelf, which is the right side to err on.
+ */
+object LocalAlbums {
+
+    @Serializable
+    private class Manifest(val albums: List<Entry> = emptyList())
+
+    @Serializable
+    private class Entry(val artists: List<String> = emptyList(), val titles: List<String> = emptyList())
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    /** The albums on file, ready to be asked about. */
+    class Index internal constructor(private val byArtist: Map<String, Set<String>>, val size: Int) {
+        private val answers = ConcurrentHashMap<String, Boolean>()
+
+        /** Whether [item], an album row from the library, is one of the albums on file. */
+        fun isLocal(item: BrowseItem): Boolean {
+            val title = item.title ?: return false
+            return answers.getOrPut("$title\u0000${item.subtitle.orEmpty()}") { find(norm(title), artistNames(item.subtitle)) }
+        }
+
+        private fun find(title: String, artists: List<String>): Boolean {
+            if (title.isEmpty()) return false
+            for (name in artists) byArtist[name]?.let { if (titleIn(title, it)) return true }
+            // The credit and the folder can differ by more than spelling ("Beck with Sierra
+            // Ferrell" in the folder of "Beck"): a name inside the other's will do.
+            for (name in artists) {
+                if (name.length < 4) continue
+                for ((known, titles) in byArtist) {
+                    if (known.length >= 4 && (known in name || name in known) && titleIn(title, titles)) return true
+                }
+            }
+            return false
+        }
+
+        private fun titleIn(title: String, titles: Set<String>): Boolean {
+            if (title in titles) return true
+            return titles.any { other ->
+                val short = if (title.length < other.length) title else other
+                val long = if (title.length < other.length) other else title
+                // As whole words, at either end or in the middle: "write about love" in "belle
+                // and sebastian write about love".
+                short.length >= 4 && (long.startsWith("$short ") || long.endsWith(" $short") || " $short " in long)
+            }
+        }
+    }
+
+    /** The index for a list as `local-albums.ps1` writes it, or null if it can't be read or names
+     *  nothing (an empty list must not make the whole library look non-local). */
+    fun parse(text: String): Index? = runCatching {
+        val manifest = json.decodeFromString(Manifest.serializer(), text.removePrefix("﻿"))
+        val byArtist = HashMap<String, MutableSet<String>>()
+        for (entry in manifest.albums) {
+            val titles = entry.titles.map(::norm).filter { it.isNotEmpty() }
+            if (titles.isEmpty()) continue
+            val names = entry.artists.flatMap { artistNames(it) }.ifEmpty { listOf("") }
+            for (name in names) byArtist.getOrPut(name) { HashSet() }.addAll(titles)
+        }
+        if (byArtist.isEmpty()) null else Index(byArtist, manifest.albums.size)
+    }.getOrNull()
+
+    private val MARKS = Regex("\\p{Mn}+")
+    private val BRACKETED = Regex("\\([^)]*\\)|\\[[^\\]]*]")
+    private val APOSTROPHES = Regex("[’'`]")
+    private val NOT_WORD = Regex("[^\\p{L}\\p{N}]+")
+    private val VOLUME = Regex("\\b(volume|vol)\\b")
+    private val CREDIT_BREAKS = Regex("\\s*/\\s*|,\\s+|\\s+with\\s+|\\s+feat\\.?\\s+|\\s+×\\s+", RegexOption.IGNORE_CASE)
+    private val LINK = Regex("""\[\[[^|\]]*\|([^\]]*)]]""")
+
+    /** A name with everything that varies between a folder, a tag and Roon's own spelling taken
+     *  out: case, accents, punctuation, bracketed editions and years, a leading "the". */
+    internal fun norm(text: String): String {
+        fun fold(s: String) = NOT_WORD.replace(
+            VOLUME.replace(APOSTROPHES.replace(s.replace("&", " and ").replace("×", "x"), ""), "vol"),
+            " ",
+        ).trim().removePrefix("the ")
+        val plain = MARKS.replace(Normalizer.normalize(text.replace(LINK, "$1"), Normalizer.Form.NFD), "").lowercase()
+        // A title that is all brackets ("(Dare)") keeps its words; the brackets go either way.
+        return fold(BRACKETED.replace(plain, " ")).ifEmpty { fold(plain) }
+    }
+
+    /** Every name an artist line might be filed under: each credited name, and the line whole. */
+    internal fun artistNames(line: String?): List<String> {
+        val plain = line?.replace(LINK, "$1")?.takeIf { it.isNotBlank() } ?: return listOf("")
+        return (plain.split(CREDIT_BREAKS) + plain).map(::norm).filter { it.isNotEmpty() }.distinct().ifEmpty { listOf("") }
+    }
+
+    // ---- the list on this device ----
+
+    /** Where the PC puts the list: the app's own external files folder. Set once at start-up. */
+    @Volatile var file: File? = null
+
+    @Volatile private var loaded: Pair<Long, Index?>? = null
+
+    /** The index as last read, without touching the disk: safe to call while composing. */
+    fun peek(): Index? = loaded?.second
+
+    /** The index for the list now on the device, read again only if the file has changed. Null
+     *  when there is no list (the PC has not sent one), in which case callers fall back to
+     *  telling local from streaming by the streaming services' own lists. */
+    suspend fun current(): Index? = withContext(Dispatchers.IO) {
+        val f = file ?: return@withContext null
+        val stamp = if (f.isFile) f.lastModified() else 0L
+        loaded?.let { (at, index) -> if (at == stamp) return@withContext index }
+        val index = if (stamp == 0L) null else runCatching { parse(f.readText()) }.getOrNull()
+        RoonLog.i(AREA, if (index == null) "no usable list at ${f.path}" else "${index.size} local albums listed")
+        loaded = stamp to index
+        index
+    }
+}

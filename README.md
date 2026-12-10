@@ -10,9 +10,16 @@ the Shield game controller / D-pad. It controls existing Roon output zones via R
 
 - **Discovery & pairing** — finds Roon Cores on the LAN via SOOD; one-time "Enable" in Roon Settings.
   Manual host:port entry fallback. Token persisted for **silent reconnect** on launch.
-- **Home** — "Today's Albums": a daily sample drawn only from the local library. Albums that came
-  from a linked streaming service (TIDAL / Qobuz) are excluded; if that list can't be read, Home
-  shows a message instead of a sample that might include them. It opens as a **shelf** of records
+- **Local library** — Roon's API does not say where an album is stored, so "local" comes from the
+  files: `scripts/local-albums.ps1`, run daily on the PC that serves the music folder, lists the
+  albums in it and pushes the list over adb into the app's files folder
+  (`Android/data/com.roonshield/files/local-albums.json`); `roon/LocalAlbums` matches library rows
+  against it. `-Install` (elevated) registers the daily task. With no list on the device the app
+  falls back to excluding the albums in a linked streaming service's own library (TIDAL / Qobuz),
+  which misses streaming albums that were never favourited.
+- **Home** — "Today's Albums": a daily sample drawn only from the local library; if neither the
+  list nor the streaming fallback can be read, Home shows a message instead of a sample that might
+  include streaming albums. It opens as a **shelf** of records
   seen spine-on (`browse/ShelfView`): sleeves standing apart in a row seen from close up, spines
   lettered with artist and title — backs showing to the left and fronts to the right (where the
   Cover Art Archive has one; the front again otherwise). The selected record is in the middle,
