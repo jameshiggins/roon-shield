@@ -1,5 +1,13 @@
 package com.roonshield.ui.browse
 
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.foundation.layout.requiredSize
 import com.roonshield.R
 import androidx.compose.ui.res.painterResource
@@ -143,12 +151,6 @@ private val SPINE = 24.dp
 private val MAX_SIDE = 320.dp
 private val CAPTION = 112.dp
 
-/** The wheel the held-up sleeves ride on when ◀/▶ changes record: its radius in sleeve sides, and
- *  the degrees between one sleeve and the next - enough that a sleeve one notch round is off the
- *  screen altogether. */
-private const val WHEEL_RADIUS = 2f
-private const val WHEEL_NOTCH = 64f
-
 /** Art asked for while a record is held up. */
 private const val ART_HELD = 1200
 
@@ -161,9 +163,8 @@ private class ShelfArt(val bitmap: Bitmap, val spine: Int, val large: Boolean)
  * backs and those to the right their fronts, where a back cover is on file (see
  * [BackCoverService]; the front again otherwise). The selected record is in the middle, pulled
  * out of the row and held up head-on. ◀/▶ slide the row along (hold to riffle); OK opens
- * the selected record; ▼ takes it off the shelf and holds it up large, ▼ again opens its case on
- * the disc and booklet (where there are pictures of them) and then turns it over to its back
- * (where there is one of that), and ▲ (or Back) undoes it. Below the shelf: who it is, the release facts, and how its write-up opens.
+ * the selected record; ▼ holds its pictures up over the page (see [AlbumGallery]), gone through
+ * with ◀/▶, and ▲ (or Back) puts them away. Below the shelf: who it is, the release facts, and how its write-up opens.
  *
  * The whole shelf is one focus target and one drawing — the records are a picture of a position
  * ([index]), not separately focusable items.
@@ -184,16 +185,6 @@ internal fun ShelfView(
     // The shelf's position as a fraction: 3.4 is 40% of the way from record 3 to record 4. Read
     // only while drawing, so a flick animates without recomposing.
     val pos = remember { Animatable(current.toFloat()) }
-    val heldNow = remember { booleanArrayOf(false) }
-    // A record changed with ◀/▶ while its back was showing goes off on the wheel as it was, back
-    // out, and the next arrives front out: it is not first spun round to its front. [leaving] is
-    // that record while it is on its way; [showingBack] and [snapShut] carry the news between the
-    // key handler and the drawing.
-    val leaving = remember { mutableStateOf<Int?>(null) }
-    val showingBack = remember { booleanArrayOf(false) }
-    val snapShut = remember { booleanArrayOf(false) }
-    // ◀/▶ with the case open: the step to take once the case has been shut (0: none waiting).
-    val shutThenStep = remember { mutableIntStateOf(0) }
     val frontKey = items[current].ident()
     val shownKey = remember { arrayOfNulls<String>(1) }
     LaunchedEffect(current) {
@@ -205,53 +196,48 @@ internal fun ShelfView(
         if (!moved) { pos.snapTo(goal); return@LaunchedEffect }
         val gap = goal - pos.value
         if (abs(gap) > RIFFLE) pos.snapTo(goal - sign(gap) * RIFFLE)
-        // (Run right to rest: a spring is normally cut off a hundredth short of its goal and
-        // jumped the rest, which on the wheel is a visible lurch at the end of every turn.)
-        // Held up large, a record has much further to travel on screen: the same spring would
-        // whip it round and stop it dead, so it is given a slower, longer one.
-        pos.animateTo(goal, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = if (heldNow[0]) 70f else 260f, visibilityThreshold = 0.0001f))
-        leaving.value = null
+        pos.animateTo(goal, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 260f))
     }
 
     var focused by remember { mutableStateOf(false) }
-    // How far the selected record has been taken off the shelf: 0 not at all, then one step per
-    // ▼ through what there is to see of it (see Stage) - its front held up large, its case open
-    // on the disc and booklet if there are pictures of them, its back if there is one of that.
-    val held = remember { mutableIntStateOf(0) }
-    val stageCount = remember { mutableIntStateOf(1) }
+    // The selected record's pictures held up over the page: whether they are up, and which one
+    // of its gallery (see [Shot]) is showing.
+    val held = remember { mutableStateOf(false) }
+    val galleryAt = remember { mutableIntStateOf(0) }
+    val gallerySize = remember { intArrayOf(1) }
     val lift = remember { Animatable(0f) }
-    val open = remember { Animatable(0f) }
-    // An open case shut the other way: the tray folded over onto the lid, which leaves it back out.
-    val shut = remember { Animatable(0f) }
-    // The booklet taken out of the open case and held up to read.
-    val read = remember { Animatable(0f) }
-    val turn = remember { Animatable(0f) }
-    BackHandler(enabled = held.intValue > 0) { held.intValue = 0 }
-    // Held up, the record gets everything under the header: the write-up below the shelf is
+    LaunchedEffect(held.value) { lift.animateTo(if (held.value) 1f else 0f, tween(if (held.value) 380 else 440)) }
+    BackHandler(enabled = held.value) { held.value = false }
+    // Held up, the pictures get everything under the header: the write-up below the shelf is
     // covered and the scaffold puts the now-playing pill away.
     val immersive = LocalImmersive.current
-    DisposableEffect(held.intValue > 0) {
-        immersive?.value = held.intValue > 0
+    DisposableEffect(held.value) {
+        immersive?.value = held.value
         onDispose { immersive?.value = false }
     }
     val leftExit = LocalNavRailFocus.current ?: FocusRequester.Default
+    val context = LocalContext.current
 
     // Reads the position when the key arrives rather than the one composed with.
     fun flickKey(ev: KeyEvent): Boolean {
+        // With a record's pictures up, ◀/▶ go through them and ▲ puts them away. The record is
+        // changed on the shelf, not from here.
+        if (held.value) {
+            when (ev.key) {
+                Key.DirectionRight -> if (ev.type == KeyEventType.KeyDown && galleryAt.intValue < gallerySize[0] - 1) galleryAt.intValue++
+                Key.DirectionLeft -> if (ev.type == KeyEventType.KeyDown && galleryAt.intValue > 0) galleryAt.intValue--
+                Key.DirectionUp -> if (ev.type == KeyEventType.KeyDown) held.value = false
+                Key.DirectionDown -> Unit
+                else -> return false
+            }
+            return true
+        }
         val step = when (ev.key) {
             Key.DirectionRight -> 1
             Key.DirectionLeft -> -1
-            // ▼ takes the selected record off the shelf and on through what there is to see of
-            // it; ▲ undoes each step. Past either end the key moves the focus as usual.
+            // ▼ holds the selected record's pictures up, starting with the disc if there is one.
             Key.DirectionDown -> {
-                // (Nothing below it to go on to: held up, the record has the page to itself.)
-                if (held.intValue >= stageCount.intValue) return held.intValue > 0
-                if (ev.type == KeyEventType.KeyDown) held.intValue++
-                return true
-            }
-            Key.DirectionUp -> {
-                if (held.intValue == 0) return false
-                if (ev.type == KeyEventType.KeyDown) held.intValue--
+                if (ev.type == KeyEventType.KeyDown) { galleryAt.intValue = 0; held.value = true }
                 return true
             }
             else -> return false
@@ -261,21 +247,7 @@ internal fun ShelfView(
         // ◀ on the first record leaves for the nav rail — but only on a fresh press, so riffling
         // back with the key held stops at the end of the shelf instead of sliding off it.
         if (next < 0) return ev.nativeKeyEvent.repeatCount > 0
-        if (ev.type == KeyEventType.KeyDown) {
-            // An open case is shut before the wheel turns, not whisked away open (or snapped
-            // shut, which showed as a flash of the front).
-            if (held.intValue > 1 && !showingBack[0]) {
-                shutThenStep.intValue = step
-                return true
-            }
-            index.intValue = next
-            // The next record comes up front first, whichever side the last was showing.
-            if (held.intValue > 1) {
-                leaving.value = (next - step).takeIf { showingBack[0] }
-                snapShut[0] = true
-                held.intValue = 1
-            }
-        }
+        if (ev.type == KeyEventType.KeyDown) index.intValue = next
         return true
     }
 
@@ -323,7 +295,6 @@ internal fun ShelfView(
 
     // The backs of the sleeves around the selection, where one is on file, by item key. Looked up
     // one at a time (the lookup paces itself), nearest first, once the shelf has come to rest.
-    val context = LocalContext.current
     val backs = remember { mutableStateMapOf<String, Bitmap>() }
     LaunchedEffect(items, settled) {
         if (BackCoverService.cacheDir == null) BackCoverService.cacheDir = File(context.cacheDir, "backcovers")
@@ -343,90 +314,23 @@ internal fun ShelfView(
     val back = backs[items[current].ident()]
     val insideFiles = remember(items, current) { LocalAlbums.peek()?.insideFor(items[current]) ?: (null to null) }
     val pageFiles = remember(items, current) { LocalAlbums.peek()?.pagesFor(items[current]).orEmpty() }
-    val hasInside = insideFiles.first != null || insideFiles.second != null || pageFiles.isNotEmpty()
-    // Front; the open case; the booklet a page at a time, and the open case again when it has
-    // been read; the back.
-    val stages = buildList {
-        add(Stage.Front)
-        if (hasInside) add(Stage.Inside)
-        if (pageFiles.isNotEmpty()) { repeat(pageFiles.size) { add(Stage.Page) }; add(Stage.Inside) }
-        if (back != null) add(Stage.Back)
-    }
-    stageCount.intValue = stages.size
-    val stage = stages.getOrNull(held.intValue - 1) ?: stages.last().takeIf { held.intValue > 0 }
-    showingBack[0] = stage == Stage.Back
-    // (Front is step 1 and the open case step 2, so the first page is step 3.)
-    val pageIndex = if (stage == Stage.Page) (held.intValue - 3).coerceIn(0, pageFiles.lastIndex) else -1
-    LaunchedEffect(held.intValue > 0, stage) {
-        // (A fold interrupted part-way counts as whichever end it was nearer.)
-        if (shut.value > 0f) {
-            if (shut.value > 0.5f) { turn.snapTo(1f); open.snapTo(0f) }
-            shut.snapTo(0f)
-        }
-        if (held.intValue == 0) {
-            // Back onto the shelf from wherever it had got to: it shuts and comes round to its
-            // front as it goes down, and is square-on again a little before it lands - so the
-            // one record is seen turning all the way into its place in the row.
-            launch { read.animateTo(0f, tween(260)) }
-            launch { open.animateTo(0f, tween(380)) }
-            launch { turn.animateTo(0f, tween(470)) }
-            lift.animateTo(0f, tween(540))
-            return@LaunchedEffect
-        }
-        launch { lift.animateTo(1f, tween(360)) }
-        if (snapShut[0]) {
-            // Changed record: the new one is simply front out and shut, with nothing to undo.
-            snapShut[0] = false
-            turn.snapTo(0f)
-            open.snapTo(0f)
-        }
-        if (stage == Stage.Page) {
-            // The booklet comes out of the open case and up to be read.
-            if (turn.value > 0f) turn.snapTo(0f)
-            open.animateTo(1f, tween(300))
-            read.animateTo(1f, tween(420))
-            return@LaunchedEffect
-        }
-        if (read.value > 0f) read.animateTo(0f, tween(360))
-        when {
-            // From the open case to the back: the tray is folded over onto the lid, and the case
-            // is shut with its back out. No shutting it front-out first and then turning it over.
-            stage == Stage.Back && open.value > 0.5f -> {
-                open.animateTo(1f, tween(200))
-                shut.animateTo(1f, tween(750))
-                turn.snapTo(1f); open.snapTo(0f); shut.snapTo(0f)
-            }
-            stage == Stage.Back -> {
-                open.animateTo(0f, tween(300))
-                turn.animateTo(1f, tween(700))
-            }
-            // And back again the same way: the tray folded out from over the lid.
-            stage == Stage.Inside && turn.value > 0.5f -> {
-                turn.animateTo(1f, tween(150))
-                shut.snapTo(1f); open.snapTo(1f); turn.snapTo(0f)
-                shut.animateTo(0f, tween(750))
-            }
-            else -> {
-                if (turn.value > 0f) turn.animateTo(0f, tween(600))
-                open.animateTo(if (stage == Stage.Inside) 1f else 0f, tween(650))
-            }
+    // The record's gallery: the disc in its tray first, if there is a picture of it; the front;
+    // the booklet's pages (or the one picture from inside the case, failing those); the back.
+    val gallery = remember(items, current, back != null) {
+        buildList {
+            insideFiles.first?.let { add(Shot.Disc(it)) }
+            add(Shot.Front)
+            if (pageFiles.isNotEmpty()) pageFiles.forEach { add(Shot.Page(it)) } else insideFiles.second?.let { add(Shot.Page(it)) }
+            if (back != null) add(Shot.Back)
         }
     }
-    LaunchedEffect(shutThenStep.intValue) {
-        val step = shutThenStep.intValue
-        if (step != 0) {
-            if (read.value > 0f) read.animateTo(0f, tween(260))
-            open.animateTo(0f, tween(420))
-            held.intValue = 1
-            index.intValue = (index.intValue + step).coerceIn(0, last)
-            shutThenStep.intValue = 0
-        }
-    }
+    gallerySize[0] = gallery.size
+    val at = galleryAt.intValue.coerceIn(0, gallery.lastIndex)
     // The shelf keeps the size it has with the page as it normally is. Holding a record up puts
     // the now-playing pill away, which gives this view more height - and laid out to fill it,
     // every record on the shelf grew for a moment under the one being lifted.
     val restHeight = remember { mutableStateOf(maxHeight) }
-    if (held.intValue == 0) restHeight.value = maxHeight
+    if (!held.value) restHeight.value = maxHeight
     Column(modifier = Modifier.fillMaxWidth().height(restHeight.value)) {
         Canvas(
             modifier = Modifier
@@ -507,339 +411,34 @@ internal fun ShelfView(
         )
     }
     val key = items[current].imageKey?.takeIf { it.isNotEmpty() }
-    // Sharper art for the record while it is held up: it is shown at more than twice the size.
-    heldNow[0] = held.intValue > 0
-    // Sharper art for the record while it is held up - it is shown at more than twice the size -
-    // and for the ones either side, so that the next is as sharp as it swings in. Each sleeve's
-    // own, by its own key: one image held over from the last record was what rode in on the wheel
-    // as the next and then snapped to the right cover.
-    var sharpened by remember { mutableIntStateOf(0) }
-    LaunchedEffect(items, current, held.intValue > 0) {
-        if (held.intValue > 0) for (k in listOf(current, current + 1, current - 1, current + 2, current - 2)) {
-            val k2 = items.getOrNull(k)?.imageKey?.takeIf { it.isNotEmpty() } ?: continue
-            if (AlbumArtCache.peek(k2, ART_HELD, ART_HELD) == null) {
-                AlbumArtCache.get(k2, ART_HELD, ART_HELD, fetchArt)
-                sharpened++
-            }
-        }
+    // Sharper art for the front while the record is held up: it is shown at more than twice the size.
+    val sharp by produceState<ImageBitmap?>(null, key, held.value) {
+        value = if (key != null && held.value) AlbumArtCache.get(key, ART_HELD, ART_HELD, fetchArt) else null
     }
-    val frontOf = { k: Int ->
-        sharpened // read, so that a sharper picture arriving is drawn
-        val k2 = items[k].imageKey.orEmpty()
-        (if (k2.isNotEmpty()) AlbumArtCache.peek(k2, ART_HELD, ART_HELD) else null) ?: art[k2]?.bitmap?.asImageBitmap()
-    }
-    // The disc and the booklet, read in once the record is off the shelf.
-    val inside by produceState<Pair<ImageBitmap?, ImageBitmap?>>(null to null, items[current].ident(), held.intValue > 0 && hasInside) {
-        value = null to null
-        if (held.intValue > 0 && hasInside) {
-            val (disc, booklet) = BackCoverService.inside(items[current].title.orEmpty(), items[current].subtitle)
-            fun picture(bytes: ByteArray?) = bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }?.asImageBitmap()
-            value = withContext(Dispatchers.Default) { picture(disc) to picture(booklet) }
-        }
-    }
-    // The page of the booklet being read, with its number (the last one stays up until the next
-    // has been read in, so turning a page is never a blank).
-    val page by produceState<Pair<Int, ImageBitmap?>>(-1 to null, items[current].ident(), pageIndex) {
-        if (pageIndex >= 0) {
-            val bytes = BackCoverService.picture(pageFiles[pageIndex])
-            val picture = withContext(Dispatchers.Default) { bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }?.asImageBitmap() }
-            value = pageIndex to picture
+    // The pictures of the gallery that are files, read in as they are come to (and the ones
+    // either side, so that the next is there to slide in), by their place in it.
+    val pictures = remember(items[current].ident()) { mutableStateMapOf<Int, ImageBitmap>() }
+    LaunchedEffect(items[current].ident(), at, held.value) {
+        if (held.value) for (i in listOf(at, at + 1, at - 1)) {
+            val file = when (val shot = gallery.getOrNull(i)) { is Shot.Disc -> shot.file; is Shot.Page -> shot.file; else -> null } ?: continue
+            if (pictures[i] != null) continue
+            val bytes = BackCoverService.picture(file)
+            withContext(Dispatchers.Default) { bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() } }?.let { pictures[i] = it.asImageBitmap() }
         }
     }
     val canvasHeight = restHeight.value - CAPTION
-    HeldSleeve(
-        read = read,
-        page = page,
-        pageCount = pageFiles.size,
-        pos = pos,
-        current = current,
-        last = last,
-        frontOf = { k -> if (k == leaving.value) backs[items[k].ident()]?.asImageBitmap() ?: frontOf(k) else frontOf(k) },
+    AlbumGallery(
         lift = lift,
-        open = open,
-        shut = shut,
-        turn = turn,
-        front = frontOf(current),
+        shots = gallery,
+        at = at,
+        front = sharp ?: art[key.orEmpty()]?.bitmap?.asImageBitmap(),
         back = back?.asImageBitmap(),
-        disc = inside.first,
-        booklet = inside.second,
+        pictures = pictures,
         card = art[key.orEmpty()]?.spine ?: BLANK_SPINE,
         shelfSide = minOf(canvasHeight - 20.dp, MAX_SIDE).coerceAtLeast(96.dp),
         shelfCentre = canvasHeight / 2,
-        // As big as the page under the header allows. Open, the case is two sleeves wide, and
-        // has to fit that way too.
-        heldSide = minOf(maxHeight, maxWidth - 64.dp),
-        openSide = minOf(maxHeight, (maxWidth - 64.dp) / OPEN_WIDE),
         modifier = Modifier.fillMaxSize(),
     )
-    }
-}
-
-/** What there is to see of a record taken off the shelf, in the order ▼ goes through it. */
-private enum class Stage { Front, Inside, Page, Back }
-
-// The open jewel case is a photograph of one (res/drawable-nodpi/jewel_tray.jpg: "CD Jewel Case
-// (Front)" by DiscoA340, Wikimedia Commons, CC0), and these are where things are in it, the
-// tray's height being 1. The tray half is wider than the cover by its hinge strip.
-private const val TRAY_WIDE = 1.2f        // the photo's width
-private const val TRAY_SHIFT = -0.059f    // how far its middle is from the cover's, so the well is under the cover
-private const val HINGE_AT = -0.08f       // the hinge line, from the cover's left edge
-private const val OPEN_WIDE = 2.2f        // the open case, lid and tray, across
-private const val WELL_X = 0.548f         // the hub, across the photo and down it
-private const val WELL_Y = 0.495f
-private const val HUB_RADIUS = 0.078f
-
-/** The hub of the tray, as an outline in the photo. */
-private val HubShape = object : androidx.compose.ui.graphics.Shape {
-    override fun createOutline(size: androidx.compose.ui.geometry.Size, layoutDirection: androidx.compose.ui.unit.LayoutDirection, density: androidx.compose.ui.unit.Density) =
-        androidx.compose.ui.graphics.Outline.Generic(androidx.compose.ui.graphics.Path().apply {
-            addOval(androidx.compose.ui.geometry.Rect(androidx.compose.ui.geometry.Offset(size.width * WELL_X, size.height * WELL_Y), size.height * HUB_RADIUS))
-        })
-}
-
-/** Film grain: one tile of noise, laid over anything that is meant to be a snapshot. */
-private val GRAIN: ImageBitmap by lazy {
-    val n = 128
-    val random = java.util.Random(7)
-    val pixels = IntArray(n * n) { random.nextInt(256).let { android.graphics.Color.argb(255, it, it, it) } }
-    Bitmap.createBitmap(pixels, n, n, Bitmap.Config.ARGB_8888).asImageBitmap()
-}
-
-/** What a cheap 1990s compact camera did to a picture taken indoors: the flash burning out a
- *  patch off-centre, the light falling away to dark corners, a warm cast, and grain. */
-@Composable
-private fun SnapshotLook(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val flashAt = androidx.compose.ui.geometry.Offset(size.width * 0.4f, size.height * 0.34f)
-        drawRect(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.05f), Color.Transparent), center = flashAt, radius = size.minDimension * 0.6f))
-        drawRect(Brush.radialGradient(0.5f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.55f), center = flashAt, radius = size.maxDimension * 0.85f))
-        drawRect(Color(0x14FF9A3D))
-        val grain = androidx.compose.ui.graphics.ShaderBrush(androidx.compose.ui.graphics.ImageShader(GRAIN, androidx.compose.ui.graphics.TileMode.Repeated, androidx.compose.ui.graphics.TileMode.Repeated))
-        drawRect(grain, alpha = 0.11f, blendMode = BlendMode.Overlay)
-    }
-}
-
-/** The selected record off the shelf: its sleeve growing from where it stood to nearly the height
- *  of the screen as [lift] goes to 1; its case opening like a book as [open] does, the lid
- *  swinging over to the left to show the booklet inside it and the disc in the tray; and, shut
- *  again, turning over to its back as [turn] goes to 1. The shelf behind goes dark meanwhile. */
-@Composable
-private fun HeldSleeve(
-    read: Animatable<Float, *>,
-    page: Pair<Int, ImageBitmap?>,
-    pageCount: Int,
-    pos: Animatable<Float, *>,
-    current: Int,
-    last: Int,
-    frontOf: (Int) -> ImageBitmap?,
-    lift: Animatable<Float, *>,
-    open: Animatable<Float, *>,
-    shut: Animatable<Float, *>,
-    turn: Animatable<Float, *>,
-    front: ImageBitmap?,
-    back: ImageBitmap?,
-    disc: ImageBitmap?,
-    booklet: ImageBitmap?,
-    card: Int,
-    shelfSide: Dp,
-    shelfCentre: Dp,
-    heldSide: Dp,
-    openSide: Dp,
-    modifier: Modifier = Modifier,
-) {
-    val up = lift.value
-    if (up <= 0f) return
-    val apart = open.value
-    val closing = shut.value
-    val over = turn.value
-    val large = heldSide + (openSide - heldSide) * apart * (1f - closing)
-    val side = shelfSide + (large - shelfSide) * up
-    val centre = shelfCentre + (heldSide / 2 - shelfCentre) * up
-    // (The dark comes up over the second half of the lift, once the row has had time to go.)
-    Box(modifier = modifier.background(RoonBackground.copy(alpha = ((up - 0.45f) / 0.55f).coerceIn(0f, 1f)))) {
-        // ◀/▶ with a record held up: the sleeves ride on the rim of a great wheel, flat to the
-        // viewer, whose hub is well below the screen. The wheel turns a notch: the record that was
-        // up swings down and away round the rim, tilting as it goes, and the next swings up into
-        // its place and comes upright.
-        val at = pos.value
-        if (abs(at - current) > 0.0002f) {
-            for (k in floor(at).toInt()..ceil(at).toInt()) {
-                if (k !in 0..last) continue
-                val d = k - at
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .offset(y = centre - side / 2)
-                        .size(side)
-                        .graphicsLayer {
-                            // The hub: WHEEL_RADIUS sleeves below the sleeve's own middle.
-                            transformOrigin = TransformOrigin(0.5f, 0.5f + WHEEL_RADIUS)
-                            rotationZ = d * WHEEL_NOTCH
-                        }
-                        .background(Color(card)),
-                ) {
-                    frontOf(k)?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
-                }
-            }
-            return@Box
-        }
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                // Open, the tray is the right-hand half of the pair. Shut by folding the tray over
-                // onto the lid, the case would end up a width to the left, so its hinge moves
-                // right as it folds and the shut case lands in the middle.
-                .offset(x = side * apart * (0.558f + 0.602f * closing), y = centre - side / 2)
-                .size(side)
-                .graphicsLayer {
-                    rotationY = 180f * over
-                    cameraDistance = 16f * density
-                    // It draws back a little as it comes round edge-on.
-                    val scale = 1f - 0.14f * sin(Math.PI * over).toFloat()
-                    scaleX = scale
-                    scaleY = scale
-                },
-        ) {
-            if (over >= 0.5f) {
-                // Turned back the right way round: the layer it sits in is seen from behind.
-                Box(modifier = Modifier.fillMaxSize().graphicsLayer { rotationY = 180f }.background(Color(card)), contentAlignment = Alignment.Center) {
-                    if (back != null) Image(back, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-                }
-                return@Box
-            }
-            // The lid: the front cover, hinged down its left edge, with the booklet behind it.
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(1f)
-                    .graphicsLayer {
-                        transformOrigin = TransformOrigin(HINGE_AT, 0.5f)
-                        rotationY = -180f * apart
-                        cameraDistance = 16f * density
-                    }
-                    .background(Color(card)),
-            ) {
-                if (apart < 0.5f) {
-                    if (front != null) Image(front, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                } else {
-                    Box(modifier = Modifier.fillMaxSize().graphicsLayer { rotationY = 180f }) { CaseLid(booklet, front) }
-                }
-            }
-            // The tray, with the disc in it: under the lid as that opens, and over it as the tray
-            // itself is folded across to shut the case back-out.
-            if (apart > 0f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .zIndex(if (closing > 0f) 2f else 0f)
-                        .graphicsLayer {
-                            transformOrigin = TransformOrigin(HINGE_AT, 0.5f)
-                            rotationY = -180f * closing
-                            cameraDistance = 16f * density
-                        },
-                ) {
-                    if (closing < 0.5f) CaseTray(disc)
-                    else Box(modifier = Modifier.fillMaxSize().graphicsLayer { rotationY = 180f }.background(Color(card)), contentAlignment = Alignment.Center) {
-                        if (back != null) Image(back, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-                    }
-                }
-            }
-        }
-        // The booklet, out of the case and up to be read: it grows from where it lay in the
-        // lid, a page (or a spread) filling the screen, and each ▼ slides the next one in.
-        val reading = read.value
-        if (reading > 0f) {
-            Box(modifier = Modifier.matchParentSize().background(RoonBackground.copy(alpha = 0.93f * reading)))
-            AnimatedContent(
-                targetState = page,
-                transitionSpec = {
-                    val onward = targetState.first >= initialState.first
-                    slideInHorizontally(tween(380)) { if (onward) it else -it } togetherWith slideOutHorizontally(tween(380)) { if (onward) -it else it }
-                },
-                modifier = Modifier.matchParentSize().graphicsLayer {
-                    transformOrigin = TransformOrigin(0.27f, 0.5f)
-                    scaleX = 0.4f + 0.6f * reading
-                    scaleY = scaleX
-                },
-                label = "page",
-            ) { (_, picture) ->
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (picture != null) Image(picture, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp))
-                }
-            }
-            if (page.first >= 0 && reading > 0.9f) {
-                Text("${page.first + 1} / $pageCount", color = RoonTextSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp))
-            }
-        }
-    }
-}
-
-private val CASE_PLASTIC = Color(0xFF1A1C22)
-private val CASE_TRAY = Color(0xFF0A0B0D)
-
-/** Light caught across a sheet of clear plastic. */
-private val GLOSS = Brush.linearGradient(
-    0f to Color.White.copy(alpha = 0.13f),
-    0.32f to Color.White.copy(alpha = 0.03f),
-    0.5f to Color.Transparent,
-    1f to Color.Transparent,
-)
-
-/** The tray half of an open jewel case: a photograph of a real one, with the disc laid in the
- *  well and the photograph's own hub showing through the hole in the middle of it. */
-@Composable
-private fun CaseTray(disc: ImageBitmap?) {
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val s = maxHeight
-        Box(modifier = Modifier.offset(x = s * TRAY_SHIFT).requiredSize(width = s * TRAY_WIDE, height = s)) {
-            val photo = painterResource(R.drawable.jewel_tray)
-            Image(photo, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
-            val across = s * 0.925f
-            Box(
-                modifier = Modifier
-                    .offset(x = s * TRAY_WIDE * WELL_X - across / 2, y = s * WELL_Y - across / 2)
-                    .size(across)
-                    .shadow(s * 0.025f, CircleShape)
-                    .clip(CircleShape)
-                    .background(Color(0xFFB9BCC4)),
-            ) {
-                if (disc != null) Image(disc, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            }
-            Image(photo, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize().clip(HubShape))
-            SnapshotLook()
-        }
-    }
-}
-
-/** The inside of the lid: the booklet held behind clear plastic (the front cover, faintly, where
- *  there is no picture of the booklet). */
-@Composable
-private fun CaseLid(booklet: ImageBitmap?, front: ImageBitmap?) {
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(CASE_PLASTIC).border(1.dp, Color.White.copy(alpha = 0.14f))) {
-        val w = maxWidth
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(start = w * 0.022f, top = w * 0.022f, end = w * 0.04f, bottom = w * 0.022f)
-                .shadow(w * 0.008f)
-                .background(Color(0xFFE9E6DF)),
-        ) {
-            if (booklet != null) Image(booklet, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-            else if (front != null) Image(front, contentDescription = null, contentScale = ContentScale.Crop, alpha = 0.22f, modifier = Modifier.fillMaxSize())
-        }
-        // The tabs that hold the booklet in: two at the top, two at the bottom.
-        for (x in listOf(0.2f, 0.72f)) for (top in listOf(true, false)) {
-            Box(
-                modifier = Modifier
-                    .align(if (top) Alignment.TopStart else Alignment.BottomStart)
-                    .offset(x = w * x)
-                    .size(width = w * 0.08f, height = w * 0.03f)
-                    .clip(if (top) RoundedCornerShape(bottomStart = w * 0.03f, bottomEnd = w * 0.03f) else RoundedCornerShape(topStart = w * 0.03f, topEnd = w * 0.03f))
-                    .background(Color.White.copy(alpha = 0.16f)),
-            )
-        }
-        Box(modifier = Modifier.fillMaxSize().background(GLOSS))
-        SnapshotLook()
     }
 }
 

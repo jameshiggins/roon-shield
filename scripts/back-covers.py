@@ -41,7 +41,7 @@ import urllib.request
 from pathlib import Path
 
 import anthropic
-from PIL import Image
+from PIL import Image, ImageChops, ImageDraw
 
 USER_AGENT = "RoonShield/0.1 (Android TV remote; personal use)"
 REMOTE_DIR = "/sdcard/Android/data/com.roonshield/files"
@@ -317,6 +317,40 @@ def squared(image: Image.Image) -> Image.Image:
     return ground
 
 
+def cut_out(image: Image.Image) -> Image.Image | None:
+    """A disc cut out of its scan: the disc alone, filling a square, with nothing round it - or
+    None if the picture is not a disc on a plain ground (a photograph of one on a table, a label
+    that fills the frame), which is left as it is.
+
+    Most scans are a disc on the white of the scanner's lid. The ground is read off the corners;
+    whatever differs from it is the disc, and that has to come out round."""
+    picture = image.convert("RGB")
+    width, height = picture.size
+    patch = max(4, min(width, height) // 30)
+    corners = [
+        picture.crop(box).resize((1, 1), Image.BOX).getpixel((0, 0))
+        for box in ((0, 0, patch, patch), (width - patch, 0, width, patch), (0, height - patch, patch, height), (width - patch, height - patch, width, height))
+    ]
+    ground = tuple(sorted(c[i] for c in corners)[1] for i in range(3))
+    if max(abs(c[i] - ground[i]) for c in corners for i in range(3)) > 40:
+        return None
+    apart = ImageChops.difference(picture, Image.new("RGB", picture.size, ground)).convert("L").point(lambda v: 255 if v > 30 else 0)
+    box = apart.getbbox()
+    if not box:
+        return None
+    across, down = box[2] - box[0], box[3] - box[1]
+    if min(across, down) < 0.5 * min(width, height) or abs(across - down) > 0.1 * max(across, down):
+        return None
+    side = max(across, down)
+    left, top = round((box[0] + box[2] - side) / 2), round((box[1] + box[3] - side) / 2)
+    disc = picture.crop((left, top, left + side, top + side)).resize((SAVE_SIDE, SAVE_SIDE), Image.LANCZOS)
+    # (Drawn four times the size and brought down, for a smooth edge.)
+    mask = Image.new("L", (SAVE_SIDE * 4, SAVE_SIDE * 4), 0)
+    ImageDraw.Draw(mask).ellipse((10, 10, SAVE_SIDE * 4 - 10, SAVE_SIDE * 4 - 10), fill=255)
+    disc.putalpha(mask.resize((SAVE_SIDE, SAVE_SIDE), Image.LANCZOS))
+    return disc
+
+
 def as_view(data: bytes) -> dict | None:
     """A picture as an image block for the model, shrunk to what it needs to judge by."""
     try:
@@ -436,10 +470,15 @@ def look_up(entry: dict, client: anthropic.Anthropic, args, hosts: dict[str, Pac
                 if turn:
                     image = image.rotate(-turn, expand=True)  # PIL turns anticlockwise
                     result[f"{kind}_turned"] = turn
-            image = squared(image)
-            image.thumbnail((SAVE_SIDE, SAVE_SIDE))
-            image.save(covers / f"{stem}{suffix}.jpg", "JPEG", quality=88)
-            result[kind] = f"{stem}{suffix}.jpg"
+            disc = cut_out(image) if kind == "disc" else None
+            if disc is not None:
+                disc.save(covers / f"{stem}{suffix}.png", "PNG", optimize=True)
+                result[kind] = f"{stem}{suffix}.png"
+            else:
+                image = squared(image)
+                image.thumbnail((SAVE_SIDE, SAVE_SIDE))
+                image.save(covers / f"{stem}{suffix}.jpg", "JPEG", quality=88)
+                result[kind] = f"{stem}{suffix}.jpg"
             result[f"{kind}_source"] = source
         back_pick, disc_pick = answer["back_candidate"], answer["disc_candidate"]
         seen: set[int] = set()
@@ -501,6 +540,7 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=0, help="look at no more than this many albums this run")
     parser.add_argument("--only", default="", help='look only at albums whose "artist - title" matches this regular expression')
     parser.add_argument("--recheck", default="", help="look again at albums whose title contains this")
+    parser.add_argument("--cut-out-discs", action="store_true", help="go over the disc pictures already saved and cut each disc out of its background, where it is one on a plain ground")
     parser.add_argument("--no-push", action="store_true")
     parser.add_argument("--push-all", action="store_true", help="send every cover on file, not just this run's (after reinstalling the app)")
     parser.add_argument("--shield-ip", default="192.168.50.195")
@@ -543,6 +583,31 @@ def main() -> int:
 
 
 def run(args, manifest: dict, manifest_path: Path, covers: Path, state: dict, state_path: Path, client: anthropic.Anthropic, hosts: dict) -> int:
+    if args.cut_out_discs:
+        done: dict[str, str] = {}
+        for answer in state.values():
+            old = answer.get("disc", "")
+            if not old.endswith(".jpg"):
+                continue
+            if old not in done:
+                done[old] = old
+                try:
+                    disc = cut_out(Image.open(covers / old))
+                except Exception:
+                    disc = None
+                if disc is not None:
+                    new = old[:-4] + ".png"
+                    disc.save(covers / new, "PNG", optimize=True)
+                    (covers / old).unlink(missing_ok=True)
+                    done[old] = new
+            answer["disc"] = done[old]
+        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+        changed = sorted(new for old, new in done.items() if new != old)
+        print(f"Discs: {len(changed)} cut out of their backgrounds, {len(done) - len(changed)} left as they are.")
+        new_files_first = changed
+    else:
+        new_files_first = []
+
     recheck = norm(args.recheck)
     todo = [e for e in manifest["albums"] if state.get(state_key(e), {}).get("v") != VERSION or (recheck and any(recheck in norm(t) for t in e.get("titles", [])))]
     if args.only:
@@ -553,7 +618,7 @@ def run(args, manifest: dict, manifest_path: Path, covers: Path, state: dict, st
     print(f"{len(manifest['albums'])} albums listed, {len(todo)} to look at.")
 
     spent = {"input": 0, "output": 0}
-    new_files: list[str] = []
+    new_files: list[str] = list(new_files_first)
     # The same album filed more than once - a second copy, another disc of a set - is looked up
     # once, and every copy of it given the one answer.
     def same_album(entry: dict) -> str:
