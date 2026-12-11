@@ -44,7 +44,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -241,8 +240,11 @@ private fun MainScaffold(viewModel: RoonViewModel) {
     val screenFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     val menuFocused = remember { booleanArrayOf(false) }
     fun hideMenu() {
-        runCatching { screenFocus.requestFocus() }
-        if (menuFocused[0]) focusManager.moveFocus(FocusDirection.Right)
+        // Across to whatever is nearest on the screen; into the screen anywhere, failing that.
+        // (Not by restoring the last focus: Compose's focus restorer released a pinned lazy-list
+        // item twice - "Release should only be called once" - and took the app down.)
+        runCatching { focusManager.moveFocus(FocusDirection.Right) }
+        if (menuFocused[0]) runCatching { screenFocus.requestFocus() }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -267,8 +269,7 @@ private fun MainScaffold(viewModel: RoonViewModel) {
                         true
                     },
             ) {
-                @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-                Box(modifier = Modifier.weight(1f).fillMaxSize().focusRequester(screenFocus).focusRestorer().focusGroup()) {
+                Box(modifier = Modifier.weight(1f).fillMaxSize().focusRequester(screenFocus).focusGroup()) {
                     androidx.compose.runtime.CompositionLocalProvider(LocalNavRailFocus provides firstNavFocus, LocalImmersive provides immersive) {
                         Content(selected, viewModel, onSelect = { selected = it })
                     }

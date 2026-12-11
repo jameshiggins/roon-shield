@@ -163,8 +163,8 @@ private class ShelfArt(val bitmap: Bitmap, val spine: Int, val large: Boolean)
  * backs and those to the right their fronts, where a back cover is on file (see
  * [BackCoverService]; the front again otherwise). The selected record is in the middle, pulled
  * out of the row and held up head-on. ◀/▶ slide the row along (hold to riffle); OK opens
- * the selected record; ▼ holds its pictures up over the page (see [AlbumGallery]), gone through
- * with ◀/▶, and ▲ (or Back) puts them away. Below the shelf: who it is, the release facts, and how its write-up opens.
+ * the selected record; ▼ takes it off the shelf to be looked at - its front large, then its
+ * pictures, then its back (see [AlbumGallery]) - and ▲ (or Back) puts it back. Below the shelf: who it is, the release facts, and how its write-up opens.
  *
  * The whole shelf is one focus target and one drawing — the records are a picture of a position
  * ([index]), not separately focusable items.
@@ -185,6 +185,11 @@ internal fun ShelfView(
     // The shelf's position as a fraction: 3.4 is 40% of the way from record 3 to record 4. Read
     // only while drawing, so a flick animates without recomposing.
     val pos = remember { Animatable(current.toFloat()) }
+    // With a record's cover held up, the row is a wheel with no ends, turned more slowly: whether
+    // one is up, and the position to start a turn from when it goes round from the last record
+    // to the first or back (NaN: an ordinary step).
+    val upNow = remember { booleanArrayOf(false) }
+    val wrapFrom = remember { floatArrayOf(Float.NaN) }
     val frontKey = items[current].ident()
     val shownKey = remember { arrayOfNulls<String>(1) }
     LaunchedEffect(current) {
@@ -194,25 +199,52 @@ internal fun ShelfView(
         val moved = frontKey != shownKey[0]
         shownKey[0] = frontKey
         if (!moved) { pos.snapTo(goal); return@LaunchedEffect }
+        if (!wrapFrom[0].isNaN()) { pos.snapTo(wrapFrom[0]); wrapFrom[0] = Float.NaN }
         val gap = goal - pos.value
         if (abs(gap) > RIFFLE) pos.snapTo(goal - sign(gap) * RIFFLE)
-        pos.animateTo(goal, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 260f))
+        // (Held up, a cover has much further to travel on screen, and is run right to rest: a
+        // spring is normally cut off a hundredth short of its goal and jumped the rest, which on
+        // the wheel is a visible lurch at the end of every turn.)
+        pos.animateTo(goal, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = if (upNow[0]) 70f else 260f, visibilityThreshold = 0.0001f))
     }
 
     var focused by remember { mutableStateOf(false) }
-    // The selected record's pictures held up over the page: whether they are up, and which one
-    // of its gallery (see [Shot]) is showing.
-    val held = remember { mutableStateOf(false) }
+    // How far the selected record has been taken off the shelf (see AlbumGallery): 0 not at all,
+    // 1 its front cover held up large, 2 its pictures, 3 its back.
+    val level = remember { mutableIntStateOf(0) }
     val galleryAt = remember { mutableIntStateOf(0) }
+    // For the key handler: how many pictures the gallery has, which it opens on, and whether
+    // there is anything in it beyond the front and back, and a back at all.
     val gallerySize = remember { intArrayOf(1) }
+    val galleryStart = remember { intArrayOf(0) }
+    val hasGallery = remember { booleanArrayOf(false) }
+    val hasBack = remember { booleanArrayOf(false) }
     val lift = remember { Animatable(0f) }
-    LaunchedEffect(held.value) { lift.animateTo(if (held.value) 1f else 0f, tween(if (held.value) 380 else 440)) }
-    BackHandler(enabled = held.value) { held.value = false }
-    // Held up, the pictures get everything under the header: the write-up below the shelf is
+    val deep = remember { Animatable(0f) }
+    val over = remember { Animatable(0f) }
+    LaunchedEffect(level.intValue) {
+        upNow[0] = level.intValue > 0
+        when (level.intValue) {
+            0 -> {
+                // Back onto the shelf from wherever it had got to, righting itself as it goes.
+                launch { over.animateTo(0f, tween(300)) }
+                launch { deep.animateTo(0f, tween(300)) }
+                lift.animateTo(0f, tween(440))
+            }
+            3 -> { launch { lift.animateTo(1f, tween(380)) }; over.animateTo(1f, tween(650)) }
+            else -> {
+                launch { lift.animateTo(1f, tween(380)) }
+                if (over.value > 0f) over.animateTo(0f, tween(600))
+                deep.animateTo(if (level.intValue == 2) 1f else 0f, tween(620))
+            }
+        }
+    }
+    BackHandler(enabled = level.intValue > 0) { level.intValue = 0 }
+    // Held up, the record gets everything under the header: the write-up below the shelf is
     // covered and the scaffold puts the now-playing pill away.
     val immersive = LocalImmersive.current
-    DisposableEffect(held.value) {
-        immersive?.value = held.value
+    DisposableEffect(level.intValue > 0) {
+        immersive?.value = level.intValue > 0
         onDispose { immersive?.value = false }
     }
     val leftExit = LocalNavRailFocus.current ?: FocusRequester.Default
@@ -220,14 +252,18 @@ internal fun ShelfView(
 
     // Reads the position when the key arrives rather than the one composed with.
     fun flickKey(ev: KeyEvent): Boolean {
-        // With a record's pictures up, ◀/▶ go through them and ▲ puts them away. The record is
-        // changed on the shelf, not from here.
-        if (held.value) {
+        val down = ev.type == KeyEventType.KeyDown
+        val at = level.intValue
+        // Past the front cover the record held is the one being looked at: ◀/▶ go through its
+        // pictures (and do nothing at its back), ▼ goes to its back, ▲ comes back up a step.
+        if (at >= 2) {
             when (ev.key) {
-                Key.DirectionRight -> if (ev.type == KeyEventType.KeyDown && galleryAt.intValue < gallerySize[0] - 1) galleryAt.intValue++
-                Key.DirectionLeft -> if (ev.type == KeyEventType.KeyDown && galleryAt.intValue > 0) galleryAt.intValue--
-                Key.DirectionUp -> if (ev.type == KeyEventType.KeyDown) held.value = false
-                Key.DirectionDown -> Unit
+                Key.DirectionRight -> if (down && at == 2 && galleryAt.intValue < gallerySize[0] - 1) galleryAt.intValue++
+                Key.DirectionLeft -> if (down && at == 2 && galleryAt.intValue > 0) galleryAt.intValue--
+                Key.DirectionDown -> if (down && at == 2 && hasBack[0]) level.intValue = 3
+                Key.DirectionUp -> if (down) {
+                    if (at == 3 && hasGallery[0]) { galleryAt.intValue = galleryStart[0]; level.intValue = 2 } else level.intValue = 1
+                }
                 else -> return false
             }
             return true
@@ -235,19 +271,36 @@ internal fun ShelfView(
         val step = when (ev.key) {
             Key.DirectionRight -> 1
             Key.DirectionLeft -> -1
-            // ▼ holds the selected record's pictures up, starting with the disc if there is one.
+            // ▼ on the shelf holds the selected record's front up; ▼ again goes on to its
+            // pictures, or straight to its back if a back is all there is.
             Key.DirectionDown -> {
-                if (ev.type == KeyEventType.KeyDown) { galleryAt.intValue = 0; held.value = true }
+                if (down) when {
+                    at == 0 -> level.intValue = 1
+                    hasGallery[0] -> { galleryAt.intValue = galleryStart[0]; level.intValue = 2 }
+                    hasBack[0] -> level.intValue = 3
+                }
+                return true
+            }
+            Key.DirectionUp -> {
+                if (at == 0) return false
+                if (down) level.intValue = 0
                 return true
             }
             else -> return false
         }
-        val next = index.intValue.coerceIn(0, last) + step
+        var next = index.intValue.coerceIn(0, last) + step
+        // With a cover held up the records go round: past the last is the first, and before the
+        // first the last. The wheel turns the one notch either way.
+        if (at == 1 && last > 0 && (next > last || next < 0)) {
+            if (!down) return true
+            next = if (next > last) 0 else last
+            wrapFrom[0] = next - step.toFloat()
+        }
         if (next > last) return true // nothing to the right of the shelf
         // ◀ on the first record leaves for the nav rail — but only on a fresh press, so riffling
         // back with the key held stops at the end of the shelf instead of sliding off it.
         if (next < 0) return ev.nativeKeyEvent.repeatCount > 0
-        if (ev.type == KeyEventType.KeyDown) index.intValue = next
+        if (down) index.intValue = next
         return true
     }
 
@@ -314,8 +367,9 @@ internal fun ShelfView(
     val back = backs[items[current].ident()]
     val insideFiles = remember(items, current) { LocalAlbums.peek()?.insideFor(items[current]) ?: (null to null) }
     val pageFiles = remember(items, current) { LocalAlbums.peek()?.pagesFor(items[current]).orEmpty() }
-    // The record's gallery: the disc in its tray first, if there is a picture of it; the front;
-    // the booklet's pages (or the one picture from inside the case, failing those); the back.
+    // The record's gallery: the disc first, if there is a picture of it; the front; the booklet's
+    // pages and whatever else came inside (or the one picture from inside, failing pages); and
+    // last the back. It opens on the disc, or failing that on the first thing after the front.
     val gallery = remember(items, current, back != null) {
         buildList {
             insideFiles.first?.let { add(Shot.Disc(it)) }
@@ -325,12 +379,15 @@ internal fun ShelfView(
         }
     }
     gallerySize[0] = gallery.size
+    hasGallery[0] = gallery.any { it is Shot.Disc || it is Shot.Page }
+    galleryStart[0] = if (gallery.first() is Shot.Disc) 0 else 1
+    hasBack[0] = back != null
     val at = galleryAt.intValue.coerceIn(0, gallery.lastIndex)
     // The shelf keeps the size it has with the page as it normally is. Holding a record up puts
     // the now-playing pill away, which gives this view more height - and laid out to fill it,
     // every record on the shelf grew for a moment under the one being lifted.
     val restHeight = remember { mutableStateOf(maxHeight) }
-    if (!held.value) restHeight.value = maxHeight
+    if (level.intValue == 0) restHeight.value = maxHeight
     Column(modifier = Modifier.fillMaxWidth().height(restHeight.value)) {
         Canvas(
             modifier = Modifier
@@ -411,15 +468,31 @@ internal fun ShelfView(
         )
     }
     val key = items[current].imageKey?.takeIf { it.isNotEmpty() }
-    // Sharper art for the front while the record is held up: it is shown at more than twice the size.
-    val sharp by produceState<ImageBitmap?>(null, key, held.value) {
-        value = if (key != null && held.value) AlbumArtCache.get(key, ART_HELD, ART_HELD, fetchArt) else null
+    // Sharper art for the cover while it is held up - it is shown at more than twice the size -
+    // and for the ones either side, so that the next is as sharp as it swings in on the wheel.
+    // Each cover's own, by its own key.
+    var sharpened by remember { mutableIntStateOf(0) }
+    LaunchedEffect(items, current, level.intValue > 0) {
+        if (level.intValue > 0) for (k in listOf(current, current + 1, current - 1, current + 2, current - 2)) {
+            val wanted = items[Math.floorMod(k, last + 1)].imageKey?.takeIf { it.isNotEmpty() } ?: continue
+            if (AlbumArtCache.peek(wanted, ART_HELD, ART_HELD) == null) {
+                AlbumArtCache.get(wanted, ART_HELD, ART_HELD, fetchArt)
+                sharpened++
+            }
+        }
+    }
+    val frontOf = { k: Int ->
+        sharpened // read, so that a sharper picture arriving is drawn
+        val wanted = items[k].imageKey.orEmpty()
+        (if (wanted.isNotEmpty()) AlbumArtCache.peek(wanted, ART_HELD, ART_HELD) else null) ?: art[wanted]?.bitmap?.asImageBitmap()
     }
     // The pictures of the gallery that are files, read in as they are come to (and the ones
-    // either side, so that the next is there to slide in), by their place in it.
+    // either side, so that the next is there to slide in), by their place in it. The first is
+    // read as soon as the cover is up, to be there under it when it slides away.
     val pictures = remember(items[current].ident()) { mutableStateMapOf<Int, ImageBitmap>() }
-    LaunchedEffect(items[current].ident(), at, held.value) {
-        if (held.value) for (i in listOf(at, at + 1, at - 1)) {
+    LaunchedEffect(items[current].ident(), at, level.intValue) {
+        val around = when (level.intValue) { 0 -> emptyList(); 1 -> listOf(galleryStart[0]); else -> listOf(at, at + 1, at - 1) }
+        for (i in around) {
             val file = when (val shot = gallery.getOrNull(i)) { is Shot.Disc -> shot.file; is Shot.Page -> shot.file; else -> null } ?: continue
             if (pictures[i] != null) continue
             val bytes = BackCoverService.picture(file)
@@ -428,12 +501,19 @@ internal fun ShelfView(
     }
     val canvasHeight = restHeight.value - CAPTION
     AlbumGallery(
+        level = level.intValue,
         lift = lift,
+        deep = deep,
+        over = over,
+        pos = pos,
+        current = current,
+        last = last,
+        frontOf = frontOf,
         shots = gallery,
-        at = at,
-        front = sharp ?: art[key.orEmpty()]?.bitmap?.asImageBitmap(),
+        at = if (level.intValue == 1) galleryStart[0].coerceAtMost(gallery.lastIndex) else at,
         back = back?.asImageBitmap(),
         pictures = pictures,
+        hasGallery = hasGallery[0],
         card = art[key.orEmpty()]?.spine ?: BLANK_SPINE,
         shelfSide = minOf(canvasHeight - 20.dp, MAX_SIDE).coerceAtLeast(96.dp),
         shelfCentre = canvasHeight / 2,
