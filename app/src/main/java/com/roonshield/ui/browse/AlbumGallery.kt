@@ -11,10 +11,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -67,8 +65,9 @@ internal sealed interface Shot {
     data object Back : Shot
 }
 
-/** Room kept under the picture for the arrows that say what ▲ and ▼ do. */
+/** Room kept under the picture for the arrow that says what ▼ does, and over it for ▲'s. */
 private val GALLERY_ROOM = 30.dp
+private val GALLERY_TOP = 26.dp
 
 /** The wheel the covers ride on when ◀/▶ changes record with one held up: its radius in cover
  *  widths, and the degrees between one cover and the next - enough that a cover one notch round is
@@ -112,9 +111,9 @@ internal fun AlbumGallery(
         if (up <= 0f) return@BoxWithConstraints
         val inside = deep.value
         val turned = over.value
-        val room = maxHeight - GALLERY_ROOM
+        val room = maxHeight - GALLERY_ROOM - GALLERY_TOP
         val side = shelfSide + (room - shelfSide) * up
-        val centre = shelfCentre + (room / 2 - shelfCentre) * up
+        val centre = shelfCentre + (GALLERY_TOP + room / 2 - shelfCentre) * up
         val across = maxWidth - 150.dp
         // (The dark comes up over the second half of the lift, once the row has had time to go.)
         Box(modifier = Modifier.matchParentSize().background(RoonBackground.copy(alpha = ((up - 0.45f) / 0.55f).coerceIn(0f, 1f))))
@@ -236,7 +235,7 @@ internal fun AlbumGallery(
             fun Sideways(icon: ImageVector, way: Float) {
                 Icon(
                     icon, contentDescription = null, tint = Color.White,
-                    modifier = Modifier.align(Alignment.TopCenter).offset(x = out * way, y = room / 2 - 17.dp).size(34.dp)
+                    modifier = Modifier.align(Alignment.TopCenter).offset(x = out * way, y = GALLERY_TOP + room / 2 - 17.dp).size(34.dp)
                         .graphicsLayer { alpha = 0.6f * hint.value; translationX = way * reach * nudge.value },
                 )
             }
@@ -244,11 +243,10 @@ internal fun AlbumGallery(
             val right = when (level) { 1 -> last > 0; 2 -> at < shots.lastIndex; else -> false }
             if (left) Sideways(Icons.Rounded.ChevronLeft, -1f)
             if (right) Sideways(Icons.Rounded.ChevronRight, 1f)
-            Row(modifier = Modifier.align(Alignment.BottomCenter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (level >= 2) Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp).graphicsLayer { alpha = 0.6f * hint.value; translationY = -0.6f * reach * nudge.value })
-                val further = when (level) { 1 -> hasGallery || back != null; 2 -> back != null; else -> false }
-                if (further) Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp).graphicsLayer { alpha = 0.6f * hint.value; translationY = 0.6f * reach * nudge.value })
-            }
+            // ▲ over the picture, ▼ under it.
+            if (level >= 2) Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = null, tint = Color.White, modifier = Modifier.align(Alignment.TopCenter).offset(y = 1.dp).size(24.dp).graphicsLayer { alpha = 0.6f * hint.value; translationY = -0.4f * reach * nudge.value })
+            val further = when (level) { 1 -> hasGallery || back != null; 2 -> back != null; else -> false }
+            if (further) Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = Color.White, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp).size(24.dp).graphicsLayer { alpha = 0.6f * hint.value; translationY = 0.4f * reach * nudge.value })
             if (level == 2 && shots.size > 1) {
                 Text("${at + 1} / ${shots.size}", color = RoonTextSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 6.dp).graphicsLayer { alpha = hint.value })
             }
