@@ -11,8 +11,10 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +25,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.FlipToBack
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -243,6 +248,21 @@ internal fun AlbumGallery(
             val right = when (level) { 1 -> last > 0; 2 -> at < shots.lastIndex; else -> false }
             if (left) Sideways(Icons.Rounded.ChevronLeft, -1f)
             if (right) Sideways(Icons.Rounded.ChevronRight, 1f)
+            // Over the large front cover, what there is to see of this record further down - its
+            // disc, its booklet, its back - shown and put away with the arrows.
+            if (level == 1) {
+                val marks = listOfNotNull(
+                    Icons.Filled.Album.takeIf { shots.any { it is Shot.Disc } },
+                    Icons.AutoMirrored.Filled.MenuBook.takeIf { shots.any { it is Shot.Page } },
+                    Icons.Filled.FlipToBack.takeIf { back != null },
+                )
+                Row(
+                    modifier = Modifier.align(Alignment.TopCenter).offset(y = 4.dp).graphicsLayer { alpha = 0.6f * hint.value },
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    marks.forEach { Icon(it, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp)) }
+                }
+            }
             // ▲ over the picture, ▼ under it.
             if (level >= 2) Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = null, tint = Color.White, modifier = Modifier.align(Alignment.TopCenter).offset(y = 1.dp).size(24.dp).graphicsLayer { alpha = 0.6f * hint.value; translationY = -0.4f * reach * nudge.value })
             val further = when (level) { 1 -> hasGallery || back != null; 2 -> back != null; else -> false }
