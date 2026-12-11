@@ -367,22 +367,21 @@ internal fun ShelfView(
     val back = backs[items[current].ident()]
     val insideFiles = remember(items, current) { LocalAlbums.peek()?.insideFor(items[current]) ?: (null to null) }
     val pageFiles = remember(items, current) { LocalAlbums.peek()?.pagesFor(items[current]).orEmpty() }
-    // The record's gallery: the disc first, if there is a picture of it; the front; the booklet's
-    // pages and whatever else came inside (or the one picture from inside, failing pages); and
-    // last the back. It opens on the disc, or failing that on the first thing after the front.
+    // The record's gallery: the disc first, if there is a picture of it; the booklet's pages and
+    // whatever else came inside (or the one picture from inside, failing pages); and last the
+    // back. Not the front: that is the picture the gallery is opened from.
     val gallery = remember(items, current, back != null) {
         buildList {
             insideFiles.first?.let { add(Shot.Disc(it)) }
-            add(Shot.Front)
             if (pageFiles.isNotEmpty()) pageFiles.forEach { add(Shot.Page(it)) } else insideFiles.second?.let { add(Shot.Page(it)) }
             if (back != null) add(Shot.Back)
         }
     }
     gallerySize[0] = gallery.size
     hasGallery[0] = gallery.any { it is Shot.Disc || it is Shot.Page }
-    galleryStart[0] = if (gallery.first() is Shot.Disc) 0 else 1
+    galleryStart[0] = 0
     hasBack[0] = back != null
-    val at = galleryAt.intValue.coerceIn(0, gallery.lastIndex)
+    val at = galleryAt.intValue.coerceAtMost(gallery.lastIndex).coerceAtLeast(0)
     // The shelf keeps the size it has with the page as it normally is. Holding a record up puts
     // the now-playing pill away, which gives this view more height - and laid out to fill it,
     // every record on the shelf grew for a moment under the one being lifted.
@@ -510,7 +509,7 @@ internal fun ShelfView(
         last = last,
         frontOf = frontOf,
         shots = gallery,
-        at = if (level.intValue == 1) galleryStart[0].coerceAtMost(gallery.lastIndex) else at,
+        at = if (level.intValue == 1) 0 else at,
         back = back?.asImageBitmap(),
         pictures = pictures,
         hasGallery = hasGallery[0],
