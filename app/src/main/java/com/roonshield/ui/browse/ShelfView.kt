@@ -214,8 +214,10 @@ internal fun ShelfView(
     // 1 its front cover held up large, 2 one of its pictures (the [galleryAt]th).
     val level = remember { mutableIntStateOf(0) }
     val galleryAt = remember { mutableIntStateOf(0) }
-    // For the key handler: how many pictures there are besides the front.
+    // For the key handler: how many pictures there are besides the front; and where the disc is
+    // among them (-1: none), for putting it away.
     val gallerySize = remember { intArrayOf(0) }
+    val discAt = remember { intArrayOf(-1) }
     // Which side the front cover goes off to and comes back from: -1 left, 1 right.
     val coverSide = remember { mutableFloatStateOf(-1f) }
     val lift = remember { Animatable(0f) }
@@ -223,8 +225,20 @@ internal fun ShelfView(
     LaunchedEffect(level.intValue) {
         when (level.intValue) {
             0 -> {
-                // Back onto the shelf from wherever it had got to.
-                launch { deep.animateTo(0f, tween(300)) }
+                // Back onto the shelf from wherever it had got to, the way it came: from among
+                // the pictures, round to the disc first, the cover sliding back over it as the
+                // disc turns in, and only then the cover down onto the shelf.
+                if (deep.value > 0f) {
+                    if (deep.value >= 1f) {
+                        coverSide.floatValue = -1f
+                        val disc = discAt[0]
+                        if (disc >= 0 && galleryAt.intValue != disc) {
+                            galleryAt.intValue = disc
+                            delay(460)
+                        }
+                    }
+                    deep.animateTo(0f, tween(560))
+                }
                 lift.animateTo(0f, tween(440))
             }
             else -> {
@@ -363,6 +377,7 @@ internal fun ShelfView(
         }
     }
     gallerySize[0] = gallery.size
+    discAt[0] = gallery.indexOfFirst { it is Shot.Disc }
     val at = galleryAt.intValue.coerceAtMost(gallery.lastIndex).coerceAtLeast(0)
     // The shelf keeps the size it has with the page as it normally is. Holding a record up puts
     // the now-playing pill away, which gives this view more height - and laid out to fill it,
