@@ -30,7 +30,6 @@ import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.FlipToBack
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -42,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -54,10 +52,6 @@ import androidx.compose.ui.unit.sp
 import com.roonshield.ui.theme.RoonBackground
 import com.roonshield.ui.theme.RoonTextSecondary
 import kotlinx.coroutines.delay
-import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.floor
-import kotlin.math.sin
 
 /** One picture in an album's gallery. */
 internal sealed interface Shot {
@@ -74,21 +68,14 @@ internal sealed interface Shot {
 private val GALLERY_ROOM = 30.dp
 private val GALLERY_TOP = 26.dp
 
-/** The wheel the covers ride on when ◀/▶ changes record with one held up: its radius in cover
- *  widths, and the degrees between one cover and the next - enough that a cover one notch round is
- *  off the screen altogether. */
-private const val WHEEL_RADIUS = 2f
-private const val WHEEL_NOTCH = 64f
-
 /**
- * The selected record taken off the shelf and looked at, a step further with each ▼:
+ * The selected record taken off the shelf and looked at: its front cover held up large ([lift]
+ * going to 1), and from there ◀/▶ go round its pictures - front, disc, booklet pages and inserts,
+ * back, and on round to the front again - one sliding in over the last. Leaving the front, the
+ * cover slides off whichever way ▶ or ◀ pushed it ([coverSide]: -1 left, 1 right), leaving the
+ * pictures ([deep] going to 1); coming back to it, it slides back in from that side.
  *
- * 1. its front cover, large ([lift] going to 1). ◀/▶ here turn the wheel to the next record.
- * 2. its pictures ([deep] going to 1): the cover slides away off the disc, and ◀/▶ go through
- *    the gallery - disc, booklet pages and inserts, back - one sliding in over the last.
- * 3. its back ([over] going to 1): whatever is showing is turned over.
- *
- * [level] is which of those it is at; [at] the gallery picture showing; [pictures] the gallery
+ * [level] is 1 at the front and 2 among the pictures; [at] the picture showing; [pictures] the
  * pictures read from file so far, by their place in [shots].
  */
 @Composable
@@ -96,17 +83,14 @@ internal fun AlbumGallery(
     level: Int,
     lift: Animatable<Float, *>,
     deep: Animatable<Float, *>,
-    over: Animatable<Float, *>,
-    pos: Animatable<Float, *>,
+    coverSide: Float,
     current: Int,
-    last: Int,
     frontOf: (Int) -> ImageBitmap?,
     shots: List<Shot>,
     at: Int,
     back: ImageBitmap?,
     pictures: Map<Int, ImageBitmap>,
     card: Int,
-    hasGallery: Boolean,
     shelfSide: Dp,
     shelfCentre: Dp,
     modifier: Modifier = Modifier,
@@ -115,7 +99,6 @@ internal fun AlbumGallery(
         val up = lift.value
         if (up <= 0f) return@BoxWithConstraints
         val inside = deep.value
-        val turned = over.value
         val room = maxHeight - GALLERY_ROOM - GALLERY_TOP
         val side = shelfSide + (room - shelfSide) * up
         val centre = shelfCentre + (GALLERY_TOP + room / 2 - shelfCentre) * up
@@ -129,25 +112,9 @@ internal fun AlbumGallery(
                 .align(Alignment.TopCenter)
                 .offset(y = centre - side / 2)
                 .height(side)
-                .fillMaxWidth()
-                // To the back: whatever is up is turned over, drawing back a little as it comes
-                // round edge-on.
-                .graphicsLayer {
-                    rotationY = 180f * turned
-                    cameraDistance = 16f * density
-                    val scale = 1f - 0.14f * sin(Math.PI * turned).toFloat()
-                    scaleX = scale
-                    scaleY = scale
-                },
+                .fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            if (turned >= 0.5f) {
-                // Turned back the right way round: the layer it sits in is seen from behind.
-                Box(modifier = Modifier.fillMaxHeight().aspectRatio(1f).graphicsLayer { rotationY = 180f }.background(Color(card))) {
-                    if (back != null) Image(back, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-                }
-                return@Box
-            }
             // The pictures, under the cover until it has gone: they come up to size as it slides
             // off them, and a disc turns into place as a disc would.
             if (inside > 0f) {
@@ -184,38 +151,22 @@ internal fun AlbumGallery(
                     }
                 }
             }
-            // The front cover: what came up off the shelf. ◀/▶ with it up turn the wheel the
-            // covers ride on - flat to the viewer, its hub well below the screen - a notch, the
-            // cover that was up swinging away round the rim and the next swinging up into its
-            // place. ▼ slides it off to the left, leaving the pictures.
+            // The front cover: what came up off the shelf. Going round to the pictures it slides
+            // off the side it was pushed to, and comes back in from that side.
             if (inside < 1f) {
-                val along = pos.value
-                val turning = abs(along - current) > 0.0002f && inside == 0f
-                val first = if (turning) floor(along).toInt() else current
-                val lastShown = if (turning) ceil(along).toInt() else current
-                for (k in first..lastShown) {
-                    // (Round the ends: one before the first record is the last.)
-                    val which = Math.floorMod(k, last + 1)
-                    val d = if (turning) k - along else 0f
-                    Box(
-                        modifier = Modifier
-                            .size(side)
-                            .graphicsLayer {
-                                translationX = -deep.value * awayPx
-                                transformOrigin = TransformOrigin(0.5f, 0.5f + WHEEL_RADIUS)
-                                rotationZ = d * WHEEL_NOTCH
-                            }
-                            .background(Color(card)),
-                    ) {
-                        frontOf(which)?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
-                    }
+                Box(
+                    modifier = Modifier
+                        .size(side)
+                        .graphicsLayer { translationX = coverSide * deep.value * awayPx }
+                        .background(Color(card)),
+                ) {
+                    frontOf(current)?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
                 }
             }
         }
 
         // What the arrow keys do from here. The ones either side stand just clear of whatever
-        // picture is showing, however wide it is; the ones underneath say whether ▲ and ▼ lead
-        // anywhere. A hint, not furniture: on arriving at a picture they give a small bounce the
+        // picture is showing, however wide it is; the one over it is the way back to the shelf. A hint, not furniture: on arriving at a picture they give a small bounce the
         // way they point, and a couple of seconds later are gone.
         if (up > 0.9f && level > 0) {
             val hint = remember { Animatable(0f) }
@@ -244,11 +195,12 @@ internal fun AlbumGallery(
                         .graphicsLayer { alpha = 0.6f * hint.value; translationX = way * reach * nudge.value },
                 )
             }
-            val left = when (level) { 1 -> last > 0; 2 -> at > 0; else -> false }
-            val right = when (level) { 1 -> last > 0; 2 -> at < shots.lastIndex; else -> false }
-            if (left) Sideways(Icons.Rounded.ChevronLeft, -1f)
-            if (right) Sideways(Icons.Rounded.ChevronRight, 1f)
-            // Over the large front cover, what there is to see of this record further down - its
+            // A ring with no ends: either way leads on, wherever there is anything besides the front.
+            if (shots.isNotEmpty()) {
+                Sideways(Icons.Rounded.ChevronLeft, -1f)
+                Sideways(Icons.Rounded.ChevronRight, 1f)
+            }
+            // Over the large front cover, what there is to see of this record round the ring - its
             // disc, its booklet, its back - shown and put away with the arrows.
             if (level == 1) {
                 val marks = listOfNotNull(
@@ -263,12 +215,11 @@ internal fun AlbumGallery(
                     marks.forEach { Icon(it, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp)) }
                 }
             }
-            // ▲ over the picture, ▼ under it.
+            // ▲ over the picture: back to the shelf.
             if (level >= 2) Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = null, tint = Color.White, modifier = Modifier.align(Alignment.TopCenter).offset(y = 1.dp).size(24.dp).graphicsLayer { alpha = 0.6f * hint.value; translationY = -0.4f * reach * nudge.value })
-            val further = when (level) { 1 -> hasGallery || back != null; 2 -> back != null; else -> false }
-            if (further) Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = Color.White, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp).size(24.dp).graphicsLayer { alpha = 0.6f * hint.value; translationY = 0.4f * reach * nudge.value })
-            if (level == 2 && shots.size > 1) {
-                Text("${at + 1} / ${shots.size}", color = RoonTextSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 6.dp).graphicsLayer { alpha = hint.value })
+            // Where round the ring this is, the front counting as the first.
+            if (shots.isNotEmpty()) {
+                Text("${if (level == 1) 1 else at + 2} / ${shots.size + 1}", color = RoonTextSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 6.dp).graphicsLayer { alpha = hint.value })
             }
         }
     }
