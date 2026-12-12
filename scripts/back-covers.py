@@ -1,5 +1,6 @@
-"""Finds checked pictures of each album in the music folder - its back cover, its disc and
-something from inside the case - and hands them to Roon Shield.
+"""Finds checked pictures of each album in the music folder - its back cover, its disc (a whole
+CD or record), its record label close up, and something from inside the case - and hands them to
+Roon Shield.
 
 Roon serves one picture per album, the front. Backs come from the Cover Art Archive (which labels
 its scans) and Discogs (which doesn't: a release's pictures are a front and then "the rest" -
@@ -17,6 +18,7 @@ run only costs anything for albums added since the last one.
     python scripts/back-covers.py                     # everything not yet looked at
     python scripts/back-covers.py --no-push           # don't send to the Shield
     python scripts/back-covers.py --recheck "Funeral" # look again at albums matching a title
+    python scripts/back-covers.py --redo-discs        # pick the disc and label again for records
 
 Needs `pip install anthropic pillow`, a Discogs token (`discogs.token` in local.properties) and
 Anthropic credentials (the environment, or `anthropic.api_key` in local.properties for the
@@ -69,7 +71,7 @@ be the back of the sleeve or case, the disc itself, record labels, inner sleeves
 obi strips, spines, stickers, a second copy of the front cover, or a photo of the whole package. \
 Any of them may be lying on its side or upside down; that does not count against it.
 
-Answer three things, each with a candidate's number, or 0 if no candidate fits. Prefer answering 0 \
+Answer four things, each with a candidate's number, or 0 if no candidate fits. Prefer answering 0 \
 to guessing, and do not give the same candidate twice.
 
 back_candidate: the outside back of the sleeve, jewel-case inlay or digipak for this album - what \
@@ -78,9 +80,15 @@ or label logos, but some are plain artwork. Not a disc, a label, an inner sleeve
 gatefold spread, or another front cover. If two candidates are both the back, pick the cleaner, \
 squarer, better lit one.
 
-disc_candidate: the disc itself, seen flat on from its printed side and filling most of the \
-picture: a CD's printed face, or a vinyl record with its label. One disc only (the first, if there \
-are several), and not a disc sitting in its tray or sleeve with other things in view.
+disc_candidate: the whole disc, seen flat on from its printed side and filling most of the \
+picture: a CD's printed face, or a whole vinyl record - its outer edge and grooves in view all the \
+way round, with the label in the middle. Not a close-up of a record's label with little or none of \
+the vinyl round it: that is label_candidate. One disc only (the first, if there are several), and \
+not a disc sitting in its tray or sleeve with other things in view.
+
+label_candidate: a close-up of a vinyl record's label - the printed paper centre, filling most of \
+the picture - side A (or 1) if there is a choice. 0 for a CD, and 0 if the only picture with the \
+label in it is the whole record given as disc_candidate.
 
 booklet_candidate: something from inside the package to stand for the booklet - its cover or a \
 page, an inner sleeve, an insert, the inside of a gatefold or digipak panel. One page or panel, \
@@ -96,14 +104,30 @@ ANSWER_SCHEMA = {
     "type": "object",
     "properties": {
         "back_candidate": {"type": "integer", "description": "Number of the candidate that is the back cover, or 0."},
-        "disc_candidate": {"type": "integer", "description": "Number of the candidate that is the disc, or 0."},
+        "disc_candidate": {"type": "integer", "description": "Number of the candidate that is the whole disc, or 0."},
+        "label_candidate": {"type": "integer", "description": "Number of the candidate that is a close-up of the record's label, or 0."},
         "booklet_candidate": {"type": "integer", "description": "Number of the candidate from inside the package, or 0."},
         "page_candidates": {"type": "array", "items": {"type": "integer"}, "description": "Numbers of the candidates that are booklet pages or inserts, in reading order."},
         "reason": {"type": "string", "description": "One short sentence."},
     },
-    "required": ["back_candidate", "disc_candidate", "booklet_candidate", "page_candidates", "reason"],
+    "required": ["back_candidate", "disc_candidate", "label_candidate", "booklet_candidate", "page_candidates", "reason"],
     "additionalProperties": False,
 }
+
+# The same two questions alone, for going over albums already answered (--redo-discs).
+DISCS_SYSTEM = SYSTEM.split("\n\nAnswer four things")[0] + """
+
+Answer two things, each with a candidate's number, or 0 if no candidate fits. Prefer answering 0 \
+to guessing, and do not give the same candidate twice.
+
+""" + SYSTEM.split("\n\ndisc_candidate: ")[1].split("\n\nbooklet_candidate:")[0].join(["disc_candidate: ", ""])
+DISCS_SCHEMA = {
+    "type": "object",
+    "properties": {k: ANSWER_SCHEMA["properties"][k] for k in ("disc_candidate", "label_candidate", "reason")},
+    "required": ["disc_candidate", "label_candidate", "reason"],
+    "additionalProperties": False,
+}
+DISCS_VERSION = 2         # of how the disc and label are picked; answers carry it as "discs_v"
 
 # Which way up a scan is. Asked outright ("how far must this be turned?") a small model mostly
 # answers "it's fine" to a picture on its side; shown the picture all four ways and asked which
@@ -319,11 +343,12 @@ def squared(image: Image.Image) -> Image.Image:
 
 def cut_out(image: Image.Image) -> Image.Image | None:
     """A disc cut out of its scan: the disc alone, filling a square, with nothing round it - or
-    None if the picture is not a disc on a plain ground (a photograph of one on a table, a label
-    that fills the frame), which is left as it is.
+    None if the picture is not a disc on a plain light ground (a photograph of one on a table, a
+    record on black), which is left as it is.
 
     Most scans are a disc on the white of the scanner's lid. The ground is read off the corners;
-    whatever differs from it is the disc, and that has to come out round."""
+    whatever differs from it is the disc, and that has to come out round. A dark ground is not
+    taken away: black vinyl does not differ from it, and only the label would be left."""
     picture = image.convert("RGB")
     width, height = picture.size
     patch = max(4, min(width, height) // 30)
@@ -333,6 +358,8 @@ def cut_out(image: Image.Image) -> Image.Image | None:
     ]
     ground = tuple(sorted(c[i] for c in corners)[1] for i in range(3))
     if max(abs(c[i] - ground[i]) for c in corners for i in range(3)) > 40:
+        return None
+    if sum(ground) / 3 < 150:
         return None
     apart = ImageChops.difference(picture, Image.new("RGB", picture.size, ground)).convert("L").point(lambda v: 255 if v > 30 else 0)
     box = apart.getbbox()
@@ -422,9 +449,9 @@ def ask(client: anthropic.Anthropic, model: str, effort: str, artist: str, title
     return answer_to(client, model, effort, SYSTEM, content, ANSWER_SCHEMA, spent)
 
 
-def look_up(entry: dict, client: anthropic.Anthropic, args, hosts: dict[str, Paced], covers: Path, spent: dict) -> dict:
-    """One album's answer for the state file: the file names of its back cover, disc and booklet
-    pictures ("" for each not found) and of its booklet's pages, and how they were reached."""
+def gather(entry: dict, hosts: dict[str, Paced]) -> tuple[list[tuple[str, str, bytes]], list[bytes], bytes | None]:
+    """The pictures to choose among for an album: (source, what it was filed as, picture) for each
+    candidate; the archive's booklet pages, in order; and its front cover, for reference."""
     artist, title = album_names(entry)
     candidates: list[tuple[str, str, bytes]] = []   # source, what it was filed as, picture
     filed_pages: list[bytes] = []
@@ -447,17 +474,52 @@ def look_up(entry: dict, client: anthropic.Anthropic, args, hosts: dict[str, Pac
         if data and shaped(data, PAGE_SHAPED):
             candidates.append(("discogs", "", data))
     candidates = [c for c in candidates if as_view(c[2])]
-    result = {"v": VERSION, "back": "", "disc": "", "booklet": "", "pages": [], "candidates": len(candidates)}
+    front = hosts["images"].get(front_url) if front_url else None
+    return candidates, filed_pages, front
+
+
+def save_record(candidates: list[tuple[str, str, bytes]], answer: dict, stem: str, covers: Path, result: dict, taken: set[int]) -> None:
+    """The disc and label pictures [answer] picks, saved under [covers] and named in [result]:
+    the whole disc cut out of a plain light ground where it is on one, and the label as
+    photographed, for reading. Never one made up from the other."""
+    for kind in ("disc", "label"):
+        pick = answer.get(f"{kind}_candidate", 0)
+        if not 1 <= pick <= len(candidates) or pick in taken or not squarish(candidates[pick - 1][2]):
+            continue
+        taken.add(pick)
+        source, _, data = candidates[pick - 1]
+        image = Image.open(io.BytesIO(data)).convert("RGB")
+        disc = cut_out(image) if kind == "disc" else None
+        if disc is not None:
+            disc.save(covers / f"{stem}-disc.png", "PNG", optimize=True)
+            result[kind] = f"{stem}-disc.png"
+        else:
+            image = squared(image)
+            image.thumbnail((PAGE_SIDE, PAGE_SIDE) if kind == "label" else (SAVE_SIDE, SAVE_SIDE))
+            image.save(covers / f"{stem}-{kind}.jpg", "JPEG", quality=88)
+            result[kind] = f"{stem}-{kind}.jpg"
+        result[f"{kind}_source"] = source
+    result["discs_v"] = DISCS_VERSION
+
+
+def look_up(entry: dict, client: anthropic.Anthropic, args, hosts: dict[str, Paced], covers: Path, spent: dict) -> dict:
+    """One album's answer for the state file: the file names of its back cover, disc, label and
+    booklet pictures ("" for each not found) and of its booklet's pages, and how they were
+    reached."""
+    artist, title = album_names(entry)
+    candidates, filed_pages, front = gather(entry, hosts)
+    result = {"v": VERSION, "back": "", "disc": "", "label": "", "booklet": "", "pages": [], "candidates": len(candidates)}
     if not candidates and not filed_pages:
         return {**result, "why": "no pictures found"}
     stem = hashlib.sha1(state_key(entry).encode("utf-8")).hexdigest()[:16]
     picked_pages: list[bytes] = []
     if candidates:
-        front = hosts["images"].get(front_url) if front_url else None
         answer = ask(client, args.model, args.effort, artist, title, front, [(filed, data) for _, filed, data in candidates], spent)
         result["why"] = answer["reason"]
         taken: set[int] = set()
-        for kind, suffix in (("back", ""), ("disc", "-disc"), ("booklet", "-booklet")):
+        # The disc first, so that a whole record is the disc and not taken for anything else.
+        save_record(candidates, answer, stem, covers, result, taken)
+        for kind, suffix in (("back", ""), ("booklet", "-booklet")):
             pick = answer[f"{kind}_candidate"]
             # One face of the sleeve or case is square, whatever the model made of a spread.
             if not 1 <= pick <= len(candidates) or pick in taken or not squarish(candidates[pick - 1][2]):
@@ -465,25 +527,19 @@ def look_up(entry: dict, client: anthropic.Anthropic, args, hosts: dict[str, Pac
             taken.add(pick)
             source, _, data = candidates[pick - 1]
             image = Image.open(io.BytesIO(data)).convert("RGB")
-            if kind != "disc":  # a disc has no right way up worth a question
-                turn = upright_turn(client, args.model, args.effort, image, spent)
-                if turn:
-                    image = image.rotate(-turn, expand=True)  # PIL turns anticlockwise
-                    result[f"{kind}_turned"] = turn
-            disc = cut_out(image) if kind == "disc" else None
-            if disc is not None:
-                disc.save(covers / f"{stem}{suffix}.png", "PNG", optimize=True)
-                result[kind] = f"{stem}{suffix}.png"
-            else:
-                image = squared(image)
-                image.thumbnail((SAVE_SIDE, SAVE_SIDE))
-                image.save(covers / f"{stem}{suffix}.jpg", "JPEG", quality=88)
-                result[kind] = f"{stem}{suffix}.jpg"
+            turn = upright_turn(client, args.model, args.effort, image, spent)
+            if turn:
+                image = image.rotate(-turn, expand=True)  # PIL turns anticlockwise
+                result[f"{kind}_turned"] = turn
+            image = squared(image)
+            image.thumbnail((SAVE_SIDE, SAVE_SIDE))
+            image.save(covers / f"{stem}{suffix}.jpg", "JPEG", quality=88)
+            result[kind] = f"{stem}{suffix}.jpg"
             result[f"{kind}_source"] = source
-        back_pick, disc_pick = answer["back_candidate"], answer["disc_candidate"]
+        not_pages = (answer["back_candidate"], answer["disc_candidate"], answer["label_candidate"])
         seen: set[int] = set()
         for pick in answer["page_candidates"]:
-            if 1 <= pick <= len(candidates) and pick not in seen and pick not in (back_pick, disc_pick):
+            if 1 <= pick <= len(candidates) and pick not in seen and pick not in not_pages:
                 seen.add(pick)
                 picked_pages.append(candidates[pick - 1][2])
     # The archive's pages are filed as pages, and in order: where it has them, they are the
@@ -502,6 +558,39 @@ def look_up(entry: dict, client: anthropic.Anthropic, args, hosts: dict[str, Pac
             result["pages"].append(name)
         result["pages_source"] = "archive" if pages is filed_pages else "discogs"
     return result
+
+
+def redo_discs(entry: dict, answer: dict, client: anthropic.Anthropic, args, hosts: dict[str, Paced], covers: Path, spent: dict) -> None:
+    """Pick an answered album's disc and label again, in place in [answer]; everything else in it
+    is left as it was. The old disc picture is removed if it is no longer the disc."""
+    artist, title = album_names(entry)
+    candidates, _, front = gather(entry, hosts)
+    # Only what could be a disc or a label: a back, a booklet scan or a page is not worth showing.
+    candidates = [c for c in candidates if c[1] in ("", "disc") and squarish(c[2])]
+    old = answer.get("disc", "")
+    for key in ("disc", "label", "disc_source", "label_source"):
+        answer.pop(key, None)
+    answer["disc"], answer["label"] = "", ""
+    if candidates:
+        content: list[dict] = [{"type": "text", "text": f"Album: {title}\nArtist: {artist or 'Various Artists'}"}]
+        front_view = as_view(front) if front else None
+        if front_view:
+            content += [{"type": "text", "text": "Front cover, for reference:"}, front_view]
+        for number, (_, filed, data) in enumerate(candidates, start=1):
+            note = f" (filed as: {filed})" if filed else ""
+            content += [{"type": "text", "text": f"Candidate {number}{note}:"}, as_view(data)]
+        content.append({"type": "text", "text": "Which candidate is the whole disc, and which a close-up of the record's label?"})
+        picked = answer_to(client, args.model, args.effort, DISCS_SYSTEM, content, DISCS_SCHEMA, spent)
+        answer["discs_why"] = picked["reason"]
+        stem = hashlib.sha1(state_key(entry).encode("utf-8")).hexdigest()[:16]
+        save_record(candidates, picked, stem, covers, answer, set())
+    answer["discs_v"] = DISCS_VERSION
+    if old and old != answer["disc"]:
+        (covers / old).unlink(missing_ok=True)
+
+
+# Albums whose disc, as first picked, may be a record's label: their answer speaks of vinyl.
+VINYL_WORDS = re.compile(r"vinyl|label|record|\blp\b|side (a|1|one)\b|33|45 ?rpm", re.IGNORECASE)
 
 
 # ---- the run -----------------------------------------------------------------------------------
@@ -540,6 +629,7 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=0, help="look at no more than this many albums this run")
     parser.add_argument("--only", default="", help='look only at albums whose "artist - title" matches this regular expression')
     parser.add_argument("--recheck", default="", help="look again at albums whose title contains this")
+    parser.add_argument("--redo-discs", action="store_true", help="pick the disc and the label again for albums already answered whose disc may be a record's label, and nothing else")
     parser.add_argument("--cut-out-discs", action="store_true", help="go over the disc pictures already saved and cut each disc out of its background, where it is one on a plain ground")
     parser.add_argument("--no-push", action="store_true")
     parser.add_argument("--push-all", action="store_true", help="send every cover on file, not just this run's (after reinstalling the app)")
@@ -610,6 +700,17 @@ def run(args, manifest: dict, manifest_path: Path, covers: Path, state: dict, st
 
     recheck = norm(args.recheck)
     todo = [e for e in manifest["albums"] if state.get(state_key(e), {}).get("v") != VERSION or (recheck and any(recheck in norm(t) for t in e.get("titles", [])))]
+    if args.redo_discs:
+        # Albums answered before the disc and the label were told apart, whose disc may be a
+        # record's label; each album once, however many copies of it are filed.
+        redo, seen_albums = [], set()
+        for e in manifest["albums"]:
+            a = state.get(state_key(e))
+            key = norm(album_names(e)[0]) + "|" + norm(album_names(e)[1])
+            if a and a.get("v") == VERSION and a.get("disc") and a.get("discs_v") != DISCS_VERSION and key not in seen_albums and VINYL_WORDS.search(a.get("why", "")):
+                seen_albums.add(key)
+                redo.append(e)
+        todo = redo
     if args.only:
         only = re.compile(args.only, re.IGNORECASE)
         todo = [e for e in todo if only.search(" - ".join(album_names(e)))]
@@ -635,7 +736,7 @@ def run(args, manifest: dict, manifest_path: Path, covers: Path, state: dict, st
         """Write what is known so far into the list and send it, with any covers not yet sent."""
         for entry in manifest["albums"]:
             answer = state.get(state_key(entry))
-            for kind in ("back", "disc", "booklet", "pages"):
+            for kind in ("back", "disc", "label", "booklet", "pages"):
                 if answer is not None and (kind == "back" or answer.get(kind)):
                     entry[kind] = answer.get(kind, "")
                 else:
@@ -643,13 +744,47 @@ def run(args, manifest: dict, manifest_path: Path, covers: Path, state: dict, st
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         if args.no_push:
             return
-        everything = sorted({name for a in state.values() for name in [a.get("back"), a.get("disc"), a.get("booklet"), *a.get("pages", [])] if name and (covers / name).is_file()})
+        everything = sorted({name for a in state.values() for name in [a.get("back"), a.get("disc"), a.get("label"), a.get("booklet"), *a.get("pages", [])] if name and (covers / name).is_file()})
         try:
             push(args, manifest_path, covers, everything if args.push_all else list(new_files))
             new_files.clear()
             args.push_all = False
         except (subprocess.CalledProcessError, OSError) as e:
             print(f"Could not send to the Shield ({e}); will try again later in the run.")
+
+    if args.redo_discs:
+        for number, entry in enumerate(todo, start=1):
+            artist, title = album_names(entry)
+            answer = state[state_key(entry)]
+            try:
+                redo_discs(entry, answer, client, args, hosts, covers, spent)
+            except Refused as e:
+                print(f"[{number}/{len(todo)}] {artist} - {title}: declined ({e}); left as it was")
+                continue
+            except anthropic.AuthenticationError:
+                print("Anthropic credentials were not accepted. Stopping.")
+                return 2
+            except anthropic.RateLimitError:
+                print("Rate limited by the Claude API. Stopping; run again later to carry on.")
+                break
+            except (anthropic.APIStatusError, anthropic.APIConnectionError, urllib.error.URLError, OSError, RuntimeError, ValueError) as e:
+                print(f"[{number}/{len(todo)}] {artist} - {title}: failed ({e}); left as it was")
+                continue
+            # Every copy of the album filed gets the same disc and label.
+            for other in manifest["albums"]:
+                a = state.get(state_key(other))
+                if a is not None and a is not answer and same_album(other) == same_album(entry):
+                    for key in ("disc", "label", "disc_source", "label_source", "discs_v", "discs_why"):
+                        a.pop(key, None)
+                        if key in answer:
+                            a[key] = answer[key]
+            new_files.extend(answer[kind] for kind in ("disc", "label") if answer.get(kind))
+            got = ", ".join(f"{kind} ({answer[kind + '_source']})" for kind in ("disc", "label") if answer.get(kind)) or "neither"
+            print(f"[{number}/{len(todo)}] {artist} - {title}: {got} - {answer.get('discs_why', '')}")
+            state_path.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+            if number % 100 == 0:
+                publish()
+        todo = []
 
     for number, entry in enumerate(todo, start=1):
         artist, title = album_names(entry)
@@ -674,9 +809,9 @@ def run(args, manifest: dict, manifest_path: Path, covers: Path, state: dict, st
             continue
         state[state_key(entry)] = result
         answered[same_album(entry)] = result
-        new_files.extend(result[kind] for kind in ("back", "disc", "booklet") if result[kind])
+        new_files.extend(result[kind] for kind in ("back", "disc", "label", "booklet") if result[kind])
         new_files.extend(result["pages"])
-        got = ", ".join(f"{kind} ({result[kind + '_source']}" + (f", turned {result[kind + '_turned']}°" if result.get(kind + "_turned") else "") + ")" for kind in ("back", "disc", "booklet") if result[kind])
+        got = ", ".join(f"{kind} ({result[kind + '_source']}" + (f", turned {result[kind + '_turned']}°" if result.get(kind + "_turned") else "") + ")" for kind in ("back", "disc", "label", "booklet") if result[kind])
         if result["pages"]:
             got = ", ".join(filter(None, [got, f"{len(result['pages'])} pages ({result['pages_source']})"]))
         print(f"[{number}/{len(todo)}] {artist} - {title}: {got or 'nothing'} - {result.get('why', '')}")
@@ -686,7 +821,7 @@ def run(args, manifest: dict, manifest_path: Path, covers: Path, state: dict, st
 
     publish()
     done = [a for a in state.values() if a.get("v") == VERSION]
-    counts = ", ".join(f"{sum(1 for a in done if a.get(kind))} {kind}s" for kind in ("back", "disc", "booklet"))
+    counts = ", ".join(f"{sum(1 for a in done if a.get(kind))} {kind}s" for kind in ("back", "disc", "label", "booklet"))
     counts += f", {sum(1 for a in done if a.get('pages'))} booklets to turn through"
     print(f"So far: {len(done)} of {len(manifest['albums'])} albums looked at; {counts}.")
     print(f"Tokens this run: {spent['input']:,} in, {spent['output']:,} out.")

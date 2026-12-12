@@ -366,12 +366,14 @@ internal fun ShelfView(
     val back = backs[items[current].ident()]
     val insideFiles = remember(items, current) { LocalAlbums.peek()?.insideFor(items[current]) ?: (null to null) }
     val pageFiles = remember(items, current) { LocalAlbums.peek()?.pagesFor(items[current]).orEmpty() }
-    // The record's gallery: the disc first, if there is a picture of it; the booklet's pages and
-    // whatever else came inside (or the one picture from inside, failing pages); and last the
-    // back. Not the front: that is the picture the gallery is opened from.
+    val labelFile = remember(items, current) { LocalAlbums.peek()?.labelFor(items[current]) }
+    // The record's gallery: the whole disc first, if there is a picture of it; its label close
+    // up; the booklet's pages and whatever else came inside (or the one picture from inside,
+    // failing pages); and last the back. Not the front: that is the picture the gallery is opened from.
     val gallery = remember(items, current, back != null) {
         buildList {
             insideFiles.first?.let { add(Shot.Disc(it)) }
+            labelFile?.let { add(Shot.Label(it)) }
             if (pageFiles.isNotEmpty()) pageFiles.forEach { add(Shot.Page(it)) } else insideFiles.second?.let { add(Shot.Page(it)) }
             if (back != null) add(Shot.Back)
         }
@@ -488,7 +490,7 @@ internal fun ShelfView(
     LaunchedEffect(items[current].ident(), at, level.intValue) {
         val around = when (level.intValue) { 0 -> emptyList(); 1 -> listOf(0, gallery.lastIndex); else -> listOf(at, at + 1, at - 1) }
         for (i in around) {
-            val file = when (val shot = gallery.getOrNull(i)) { is Shot.Disc -> shot.file; is Shot.Page -> shot.file; else -> null } ?: continue
+            val file = when (val shot = gallery.getOrNull(i)) { is Shot.Disc -> shot.file; is Shot.Label -> shot.file; is Shot.Page -> shot.file; else -> null } ?: continue
             if (pictures[i] != null) continue
             val bytes = BackCoverService.picture(file)
             withContext(Dispatchers.Default) { bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() } }?.let { pictures[i] = it.asImageBitmap() }
@@ -517,7 +519,7 @@ internal fun ShelfView(
 /** Icons for what there is to see of a record beyond its front, held up and taken round: its
  *  disc, its booklet, its back. */
 internal fun recordMarks(shots: List<Shot>): List<Pair<ImageVector, String>> = listOfNotNull(
-    (Icons.Filled.Album to "Disc picture").takeIf { shots.any { it is Shot.Disc } },
+    (Icons.Filled.Album to "Disc picture").takeIf { shots.any { it is Shot.Disc || it is Shot.Label } },
     (Icons.AutoMirrored.Filled.MenuBook to "Booklet pictures").takeIf { shots.any { it is Shot.Page } },
     (Icons.Filled.FlipToBack to "Back cover").takeIf { shots.any { it is Shot.Back } },
 )

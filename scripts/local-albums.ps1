@@ -116,6 +116,7 @@ foreach ($dir in [System.IO.Directory]::EnumerateDirectories($root, '*', 'AllDir
     if ($null -ne $known) {
         $album.back = "$($known.back)"
         if ($known.disc) { $album.disc = "$($known.disc)" }
+        if ($known.label) { $album.label = "$($known.label)" }
         if ($known.booklet) { $album.booklet = "$($known.booklet)" }
         if ($known.pages) { $album.pages = @($known.pages) }
     }

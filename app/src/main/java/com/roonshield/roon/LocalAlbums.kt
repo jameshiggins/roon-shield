@@ -39,15 +39,17 @@ object LocalAlbums {
         val artists: List<String> = emptyList(),
         val titles: List<String> = emptyList(),
         val back: String? = null,
-        /** Likewise the disc itself, and something from inside the case (booklet, inner sleeve). */
+        /** Likewise the whole disc, and something from inside the case (booklet, inner sleeve). */
         val disc: String? = null,
+        /** A close-up of a record's label, as photographed. */
+        val label: String? = null,
         val booklet: String? = null,
         /** The booklet's pages (or a record's inserts and inner sleeves), in reading order. */
         val pages: List<String> = emptyList(),
     )
 
     /** An album on file as the index holds it: its title, and its [Entry.back]. */
-    internal class Filed(val title: String, val back: String?, val disc: String?, val booklet: String?, val pages: List<String>)
+    internal class Filed(val title: String, val back: String?, val disc: String?, val label: String?, val booklet: String?, val pages: List<String>)
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -66,6 +68,9 @@ object LocalAlbums {
          *  disc and a booklet page or inner sleeve. Either may be null (none found, or not looked). */
         fun insideFor(item: BrowseItem): Pair<String?, String?> =
             filed(item).let { it?.disc?.takeIf(String::isNotEmpty) to it?.booklet?.takeIf(String::isNotEmpty) }
+
+        /** The file, under `backcovers/`, of a close-up of [item]'s record label, or null. */
+        fun labelFor(item: BrowseItem): String? = filed(item)?.label?.takeIf(String::isNotEmpty)
 
         /** The files of [item]'s booklet pages, in order; empty when there is no booklet on file. */
         fun pagesFor(item: BrowseItem): List<String> = filed(item)?.pages.orEmpty()
@@ -111,7 +116,7 @@ object LocalAlbums {
             val titles = entry.titles.map(::norm).filter { it.isNotEmpty() }.distinct()
             if (titles.isEmpty()) continue
             val names = entry.artists.flatMap { artistNames(it) }.distinct().ifEmpty { listOf("") }
-            for (name in names) byArtist.getOrPut(name) { ArrayList() }.addAll(titles.map { Filed(it, entry.back, entry.disc, entry.booklet, entry.pages) })
+            for (name in names) byArtist.getOrPut(name) { ArrayList() }.addAll(titles.map { Filed(it, entry.back, entry.disc, entry.label, entry.booklet, entry.pages) })
         }
         if (byArtist.isEmpty()) null else Index(byArtist, manifest.albums.size)
     }.getOrNull()

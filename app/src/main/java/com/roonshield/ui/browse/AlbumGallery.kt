@@ -52,8 +52,11 @@ import kotlinx.coroutines.delay
 
 /** One picture in an album's gallery. */
 internal sealed interface Shot {
-    /** The disc itself. */
+    /** The whole disc. */
     data class Disc(val file: String) : Shot
+
+    /** A record's label close up, as photographed. */
+    data class Label(val file: String) : Shot
 
     /** A booklet page, an insert, an inner sleeve, a poster: any picture on file, shown as it is. */
     data class Page(val file: String) : Shot
@@ -134,6 +137,7 @@ internal fun AlbumGallery(
                         when (val shot = shots.getOrNull(i)) {
                             is Shot.Disc -> pictures[i]?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxHeight().aspectRatio(1f)) }
                             Shot.Back -> if (back != null) Image(back, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxHeight().aspectRatio(1f).background(Color(card)))
+                            is Shot.Label -> pictures[i]?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxHeight().aspectRatio(1f)) }
                             // As tall as the space allows, whatever size the scan is.
                             is Shot.Page -> pictures[i]?.let {
                                 Box(modifier = Modifier.fillMaxHeight().widthIn(max = across), contentAlignment = Alignment.Center) {
