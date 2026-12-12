@@ -102,6 +102,11 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -150,7 +155,10 @@ private const val SETTLE_MS = 400L
 
 private val SPINE = 24.dp
 private val MAX_SIDE = 320.dp
-private val CAPTION = 112.dp
+private val CAPTION = 90.dp
+
+/** The strip under the selected record: what there is to see of it, and the ▼ that shows it. */
+private val UNDER = 22.dp
 
 /** Art asked for while a record is held up. */
 private const val ART_HELD = 1200
@@ -430,12 +438,15 @@ internal fun ShelfView(
                 }
             }
         }
+        ShelfUnder(
+            marks = recordMarks(gallery),
+            cue = focused && level.intValue == 0 && settled == current,
+            cueFor = settled,
+            modifier = Modifier.fillMaxWidth().height(UNDER),
+        )
         ShelfCaption(
             sleeve = null,
             item = items[current],
-            hasDisc = insideFiles.first != null,
-            hasBooklet = insideFiles.second != null,
-            hasBack = back != null,
             about = shownAbout,
             modifier = Modifier.fillMaxWidth().height(CAPTION),
         )
@@ -468,7 +479,7 @@ internal fun ShelfView(
             withContext(Dispatchers.Default) { bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() } }?.let { pictures[i] = it.asImageBitmap() }
         }
     }
-    val canvasHeight = restHeight.value - CAPTION
+    val canvasHeight = restHeight.value - CAPTION - UNDER
     AlbumGallery(
         level = level.intValue,
         lift = lift,
@@ -488,10 +499,54 @@ internal fun ShelfView(
     }
 }
 
-/** Under the shelf: the selected record's artist and title, then its place on the shelf with the
- *  release facts, then how the album's (failing that the artist's) write-up opens. */
+/** Icons for what there is to see of a record beyond its front, held up and taken round: its
+ *  disc, its booklet, its back. */
+internal fun recordMarks(shots: List<Shot>): List<Pair<ImageVector, String>> = listOfNotNull(
+    (Icons.Filled.Album to "Disc picture").takeIf { shots.any { it is Shot.Disc } },
+    (Icons.AutoMirrored.Filled.MenuBook to "Booklet pictures").takeIf { shots.any { it is Shot.Page } },
+    (Icons.Filled.FlipToBack to "Back cover").takeIf { shots.any { it is Shot.Back } },
+)
+
+/**
+ * Just under the selected record: [marks] for what there is to see of it, and beside them a ▼
+ * that says how. The ▼ is a hint, not furniture: each time the shelf comes to rest on a record
+ * ([cueFor]) it gives a small bounce and a couple of seconds later is gone. Only while [cue].
+ */
 @Composable
-private fun ShelfCaption(sleeve: Bitmap?, item: BrowseItem, hasDisc: Boolean, hasBooklet: Boolean, hasBack: Boolean, about: About?, modifier: Modifier = Modifier) {
+private fun ShelfUnder(marks: List<Pair<ImageVector, String>>, cue: Boolean, cueFor: Int, modifier: Modifier = Modifier) {
+    val hint = remember { Animatable(0f) }
+    val nudge = remember { Animatable(0f) }
+    LaunchedEffect(cue, cueFor) {
+        if (!cue) { hint.snapTo(0f); return@LaunchedEffect }
+        nudge.snapTo(0f)
+        hint.animateTo(1f, tween(180))
+        repeat(2) {
+            nudge.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
+            nudge.animateTo(0f, spring(dampingRatio = 0.42f, stiffness = 220f))
+        }
+        delay(900)
+        hint.animateTo(0f, tween(600))
+    }
+    val reach = with(LocalDensity.current) { 3.dp.toPx() }
+    Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
+        // (Room the ▼'s size on the other side too, so the marks sit square under the record.)
+        if (marks.isNotEmpty()) Spacer(Modifier.width(28.dp))
+        marks.forEachIndexed { i, (icon, what) ->
+            if (i > 0) Spacer(Modifier.width(10.dp))
+            Icon(icon, contentDescription = what, tint = RoonTextSecondary, modifier = Modifier.size(15.dp))
+        }
+        if (marks.isNotEmpty()) Spacer(Modifier.width(6.dp))
+        Icon(
+            Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = Color.White,
+            modifier = Modifier.size(22.dp).graphicsLayer { alpha = 0.6f * hint.value; translationY = reach * nudge.value },
+        )
+    }
+}
+
+/** Under the shelf: the selected record's artist and title on one line, then the release facts,
+ *  then how the album's (failing that the artist's) write-up opens. */
+@Composable
+private fun ShelfCaption(sleeve: Bitmap?, item: BrowseItem, about: About?, modifier: Modifier = Modifier) {
     val artist = item.subtitle?.takeIf { it.isNotBlank() }
     // Every line has its place whether or not its words have arrived, so the write-up coming in
     // moves nothing that is already on screen.
@@ -501,29 +556,19 @@ private fun ShelfCaption(sleeve: Bitmap?, item: BrowseItem, hasDisc: Boolean, ha
         Spacer(Modifier.width(18.dp))
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f, fill = false)) {
-        // Marks for what there is to see of the record beyond its front, held up: the disc, the
-        // booklet and the back. They follow the album's name (the artist's, if that is
-        // all there is), and come from what is on file, so they are there with the name.
-        val marks = listOfNotNull(
-            (Icons.Filled.Album to "Disc picture").takeIf { hasDisc },
-            (Icons.AutoMirrored.Filled.MenuBook to "Booklet picture").takeIf { hasBooklet },
-            (Icons.Filled.FlipToBack to "Back cover").takeIf { hasBack },
+        // Björk - Gling-Gló: the artist in bold, the album after it.
+        Text(
+            buildAnnotatedString {
+                if (artist != null) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(artist) }
+                    append(" - ")
+                }
+                append(item.title.orEmpty())
+            },
+            color = RoonTextPrimary, fontSize = 20.sp, lineHeight = 26.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 720.dp),
         )
-        @Composable
-        fun Marks() = marks.forEachIndexed { i, (icon, what) ->
-            Spacer(Modifier.width(if (i == 0) 12.dp else 8.dp))
-            Icon(icon, contentDescription = what, tint = RoonTextSecondary, modifier = Modifier.size(15.dp))
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(artist ?: item.title.orEmpty(), color = RoonTextPrimary, fontSize = 22.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-            if (artist == null) Marks()
-        }
-        if (artist != null) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(item.title.orEmpty(), color = RoonTextPrimary.copy(alpha = 0.78f), fontSize = 16.sp, lineHeight = 21.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                Marks()
-            }
-        }
         val facts = about?.facts?.rows.orEmpty().filterNot { it.first == "Producer" }.take(3).map { it.second }
         Spacer(Modifier.height(4.dp))
         Text(

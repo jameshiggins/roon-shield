@@ -25,9 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.filled.Album
-import androidx.compose.material.icons.filled.FlipToBack
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -200,19 +197,14 @@ internal fun AlbumGallery(
                 Sideways(Icons.Rounded.ChevronLeft, -1f)
                 Sideways(Icons.Rounded.ChevronRight, 1f)
             }
-            // Over the large front cover, what there is to see of this record round the ring - its
-            // disc, its booklet, its back - shown and put away with the arrows.
+            // Under the large front cover, as under it on the shelf, what there is to see of this
+            // record round the ring - its disc, its booklet, its back.
             if (level == 1) {
-                val marks = listOfNotNull(
-                    Icons.Filled.Album.takeIf { shots.any { it is Shot.Disc } },
-                    Icons.AutoMirrored.Filled.MenuBook.takeIf { shots.any { it is Shot.Page } },
-                    Icons.Filled.FlipToBack.takeIf { back != null },
-                )
                 Row(
-                    modifier = Modifier.align(Alignment.TopCenter).offset(y = 4.dp).graphicsLayer { alpha = 0.6f * hint.value },
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = (GALLERY_ROOM - 17.dp) / 2),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    marks.forEach { Icon(it, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp)) }
+                    recordMarks(shots).forEach { (icon, what) -> Icon(icon, contentDescription = what, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(17.dp)) }
                 }
             }
             // ▲ over the picture: back to the shelf.
