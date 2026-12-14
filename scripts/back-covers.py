@@ -14,11 +14,18 @@ none" - which is where the app reads it (roon/LocalAlbums.kt, wiki/BackCoverServ
 Each album is looked at once; the answers are kept in a state file next to the list, so a daily
 run only costs anything for albums added since the last one.
 
+What is kept is gone over before it is listed: a page with nothing on it (the blank side of an
+insert, a plain inner sleeve) is left out, and so is a second copy of a picture the album already
+has. And every run ends by making the Shield's folder of pictures match the list - sending what
+it lacks or has an old version of, removing what the list no longer names - so a run that could
+not reach the Shield is made good by the next one that can.
+
     python scripts/back-covers.py --limit 12          # try it on a dozen albums
     python scripts/back-covers.py                     # everything not yet looked at
     python scripts/back-covers.py --no-push           # don't send to the Shield
     python scripts/back-covers.py --recheck "Funeral" # look again at albums matching a title
     python scripts/back-covers.py --redo-discs        # pick the disc and label again for records
+    python scripts/back-covers.py --limit 0 --sync    # look at nothing; just tidy and send
 
 Needs `pip install anthropic pillow`, a Discogs token (`discogs.token` in local.properties) and
 Anthropic credentials (the environment, or `anthropic.api_key` in local.properties for the
@@ -43,7 +50,7 @@ import urllib.request
 from pathlib import Path
 
 import anthropic
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat
 
 USER_AGENT = "RoonShield/0.1 (Android TV remote; personal use)"
 REMOTE_DIR = "/sdcard/Android/data/com.roonshield/files"
@@ -61,6 +68,15 @@ SPACING = 1.1             # seconds between requests to MusicBrainz, and to Disc
 # 1.27 to 1, either way up); anything further off is something else laid out flat - a gatefold or
 # digipak spread showing front and back side by side, a cassette card, a sticker, a DVD case.
 SQUARISH = (0.73, 1.38)
+TIDY_VERSION = 1          # of how blank and duplicate pictures are weeded; answers carry it as "tidy"
+# A picture with nothing on it: next to no spread in its brightness, and next to no edges. (A
+# page of small print on a plain ground has little spread too, but its print is all edges; and a
+# page of faint print is still a page - the bounds are tight enough to keep it.)
+BLANK_SPREAD, BLANK_EDGES = 3.5, 5.0
+# Two pictures are the same one when what differs between them is under a tenth of the detail in
+# them. Pages of print on the same ground are alike in everything but the print, and score 0.3
+# and up; the two sides of an inner sleeve or the two labels of a record, 0.12 and up.
+SAME_PICTURE = 0.10
 
 SYSTEM = """You are sorting pictures of a record release.
 
@@ -98,7 +114,8 @@ page_candidates: every candidate that is a page of the booklet or other printed 
 inside the package - booklet pages and two-page spreads, lyric sheets, inserts, inner sleeves, \
 the inside of a gatefold - in the order you would turn through them, starting with the booklet's \
 cover if it is there. Not discs, labels, the outside back, spines, stickers or the front cover. \
-An empty list if there are none."""
+Leave out a page with nothing printed on it, and a second \
+copy of a page already listed. An empty list if there are none."""
 
 ANSWER_SCHEMA = {
     "type": "object",
@@ -378,6 +395,69 @@ def cut_out(image: Image.Image) -> Image.Image | None:
     return disc
 
 
+class Sight:
+    """What is needed of a saved picture to tell whether it is blank, or another over again."""
+
+    def __init__(self, path: Path):
+        image = Image.open(path)
+        if image.mode == "RGBA":  # a cut-out disc: judged as it is shown, on the dark
+            ground = Image.new("RGB", image.size, (0, 0, 0))
+            ground.paste(image, mask=image.split()[3])
+            image = ground
+        grey = image.convert("L")
+        self.shape = grey.width / grey.height
+        small = grey.copy()
+        small.thumbnail((256, 256))
+        edges = small.filter(ImageFilter.FIND_EDGES).crop((2, 2, small.width - 2, small.height - 2))
+        self.blank = ImageStat.Stat(small).stddev[0] < BLANK_SPREAD and ImageStat.Stat(edges).mean[0] < BLANK_EDGES
+        self.coarse = grey.resize((64, 64), Image.BOX)
+        # Its detail alone - what is left between a slight blur and a heavy one - so that neither
+        # the scan's exposure nor its sharpness comes into the comparison.
+        even = grey.resize((256, 256), Image.LANCZOS)
+        self.detail = ImageChops.subtract(even.filter(ImageFilter.GaussianBlur(2)), even.filter(ImageFilter.GaussianBlur(16)), 1, 128)
+        self.amount = ImageStat.Stat(ImageChops.difference(self.detail, Image.new("L", self.detail.size, 128))).mean[0]
+
+    def same_as(self, other: "Sight") -> bool:
+        if abs(self.shape - other.shape) > 0.08 * max(self.shape, other.shape):
+            return False
+        if ImageStat.Stat(ImageChops.difference(self.coarse, other.coarse)).mean[0] >= 14:
+            return False
+        apart = ImageStat.Stat(ImageChops.difference(self.detail, other.detail)).mean[0]
+        return apart / (self.amount + other.amount + 0.05) < SAME_PICTURE
+
+
+def tidy(answer: dict, covers: Path, sights: dict[str, Sight | None]) -> None:
+    """Weed an album's answer, in place: booklet pages that are blank, that are not on file, or
+    that are a picture the album already has (its back, its disc, its label, an earlier page) go
+    from the list; and the one picture from inside the case goes likewise."""
+    def sight(name: str) -> Sight | None:
+        if name not in sights:
+            try:
+                sights[name] = Sight(covers / name)
+            except Exception:
+                sights[name] = None
+        return sights[name]
+
+    others = [s for s in (sight(answer[kind]) for kind in ("back", "disc", "label") if answer.get(kind)) if s]
+    kept: list[str] = []
+    for name in answer.get("pages", []):
+        seen = sight(name)
+        if seen is None or seen.blank or any(seen.same_as(o) for o in others) or any(seen.same_as(sights[k]) for k in kept):
+            continue
+        kept.append(name)
+    answer["pages"] = kept
+    if answer.get("booklet"):
+        seen = sight(answer["booklet"])
+        if seen is None or seen.blank or any(seen.same_as(o) for o in others):
+            answer["booklet"] = ""
+    answer["tidy"] = TIDY_VERSION
+
+
+def pictures_of(answer: dict) -> set[str]:
+    """The files an answer names."""
+    return {name for name in [answer.get("back"), answer.get("disc"), answer.get("label"), answer.get("booklet"), *answer.get("pages", [])] if name}
+
+
 def as_view(data: bytes) -> dict | None:
     """A picture as an image block for the model, shrunk to what it needs to judge by."""
     try:
@@ -602,22 +682,39 @@ def properties(path: Path) -> dict[str, str]:
     return {key.strip(): value.strip() for key, value in pairs}
 
 
-def push(args, manifest: Path, covers: Path, names: list[str]) -> None:
+PICTURE_NAME = re.compile(r"^[0-9a-f]{16}(-[a-z0-9]+)?\.(jpg|png)$")
+
+
+def sync(args, manifest: Path, covers: Path, names: set[str]) -> None:
+    """Make the Shield's folder of pictures hold [names] and nothing else, then send the list.
+    What it has is asked of it each time rather than remembered, so whatever an earlier run
+    failed to send is sent by this one."""
     if Path(args.adb_key).is_file() and not os.environ.get("ADB_VENDOR_KEYS"):
         os.environ["ADB_VENDOR_KEYS"] = args.adb_key
     device = f"{args.shield_ip}:5555"
 
-    def adb(*command: str) -> None:
-        subprocess.run([args.adb, "-s", device, *command], check=True, capture_output=True)
+    def adb(*command: str) -> str:
+        return subprocess.run([args.adb, "-s", device, *command], check=True, capture_output=True).stdout.decode("utf-8", "replace")
 
     subprocess.run([args.adb, "connect", device], check=True, capture_output=True)
     adb("shell", f"mkdir -p {REMOTE_DIR}/backcovers")
-    for name in names:
-        adb("push", str(covers / name), f"{REMOTE_DIR}/backcovers/{name}")
-    # The list last, and by renaming, so the app never reads half of it or a name it hasn't got.
+    there: dict[str, int] = {}
+    for line in adb("shell", f"ls -l {REMOTE_DIR}/backcovers").splitlines():
+        parts = line.split()
+        if len(parts) >= 8 and parts[4].isdigit() and PICTURE_NAME.match(parts[-1]):
+            there[parts[-1]] = int(parts[4])
+    send = sorted(name for name in names if (covers / name).is_file() and there.get(name) != (covers / name).stat().st_size)
+    for at in range(0, len(send), 40):
+        adb("push", *(str(covers / name) for name in send[at: at + 40]), f"{REMOTE_DIR}/backcovers/")
+    # The list next, and by renaming, so the app never reads half of it or a name it hasn't got.
     adb("push", str(manifest), f"{REMOTE_DIR}/local-albums.json.tmp")
     adb("shell", f"mv {REMOTE_DIR}/local-albums.json.tmp {REMOTE_DIR}/local-albums.json")
-    print(f"Pushed {len(names)} covers and the list to {device}.")
+    # And last what the list no longer names. Never the lot: a list naming nothing is a list
+    # gone wrong, not a Shield to be emptied.
+    gone = sorted(set(there) - names) if names else []
+    for at in range(0, len(gone), 200):
+        adb("shell", "rm -f " + " ".join(f"{REMOTE_DIR}/backcovers/{name}" for name in gone[at: at + 200]))
+    print(f"Shield {device}: sent {len(send)} pictures and the list, removed {len(gone)}; it has {len(names)}.")
 
 
 def main() -> int:
@@ -632,7 +729,7 @@ def main() -> int:
     parser.add_argument("--redo-discs", action="store_true", help="pick the disc and the label again for albums already answered whose disc may be a record's label, and nothing else")
     parser.add_argument("--cut-out-discs", action="store_true", help="go over the disc pictures already saved and cut each disc out of its background, where it is one on a plain ground")
     parser.add_argument("--no-push", action="store_true")
-    parser.add_argument("--push-all", action="store_true", help="send every cover on file, not just this run's (after reinstalling the app)")
+    parser.add_argument("--sync", action="store_true", help="look at no albums: only tidy what is kept and bring the Shield into line with it")
     parser.add_argument("--shield-ip", default="192.168.50.195")
     parser.add_argument("--adb", default=r"C:\Android\platform-tools\adb.exe")
     parser.add_argument("--adb-key", default=r"C:\Services\adb\adbkey")
@@ -694,9 +791,6 @@ def run(args, manifest: dict, manifest_path: Path, covers: Path, state: dict, st
         state_path.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
         changed = sorted(new for old, new in done.items() if new != old)
         print(f"Discs: {len(changed)} cut out of their backgrounds, {len(done) - len(changed)} left as they are.")
-        new_files_first = changed
-    else:
-        new_files_first = []
 
     recheck = norm(args.recheck)
     todo = [e for e in manifest["albums"] if state.get(state_key(e), {}).get("v") != VERSION or (recheck and any(recheck in norm(t) for t in e.get("titles", [])))]
@@ -716,10 +810,11 @@ def run(args, manifest: dict, manifest_path: Path, covers: Path, state: dict, st
         todo = [e for e in todo if only.search(" - ".join(album_names(e)))]
     if args.limit:
         todo = todo[: args.limit]
+    if args.sync:
+        todo = []
     print(f"{len(manifest['albums'])} albums listed, {len(todo)} to look at.")
 
     spent = {"input": 0, "output": 0}
-    new_files: list[str] = list(new_files_first)
     # The same album filed more than once - a second copy, another disc of a set - is looked up
     # once, and every copy of it given the one answer.
     def same_album(entry: dict) -> str:
@@ -732,8 +827,26 @@ def run(args, manifest: dict, manifest_path: Path, covers: Path, state: dict, st
         if answer and answer.get("v") == VERSION:
             answered.setdefault(same_album(entry), answer)
 
+    sights: dict[str, Sight | None] = {}
+
+    def weed() -> None:
+        """Tidy every answer not yet tidied, and delete the pictures no answer names any more."""
+        untidy = [a for a in state.values() if a.get("v") == VERSION and a.get("tidy") != TIDY_VERSION]
+        if not untidy:
+            return
+        before = set().union(*(pictures_of(a) for a in state.values()))
+        for answer in untidy:
+            tidy(answer, covers, sights)
+        dropped = before - set().union(*(pictures_of(a) for a in state.values()))
+        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+        for name in dropped:
+            (covers / name).unlink(missing_ok=True)
+        if dropped:
+            print(f"Weeded {len(dropped)} blank or duplicate pictures from {len(untidy)} albums.")
+
     def publish() -> None:
-        """Write what is known so far into the list and send it, with any covers not yet sent."""
+        """Write what is known so far into the list and bring the Shield into line with it."""
+        weed()
         for entry in manifest["albums"]:
             answer = state.get(state_key(entry))
             for kind in ("back", "disc", "label", "booklet", "pages"):
@@ -744,13 +857,11 @@ def run(args, manifest: dict, manifest_path: Path, covers: Path, state: dict, st
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         if args.no_push:
             return
-        everything = sorted({name for a in state.values() for name in [a.get("back"), a.get("disc"), a.get("label"), a.get("booklet"), *a.get("pages", [])] if name and (covers / name).is_file()})
+        listed = set().union(*(pictures_of(entry) for entry in manifest["albums"]))
         try:
-            push(args, manifest_path, covers, everything if args.push_all else list(new_files))
-            new_files.clear()
-            args.push_all = False
+            sync(args, manifest_path, covers, listed)
         except (subprocess.CalledProcessError, OSError) as e:
-            print(f"Could not send to the Shield ({e}); will try again later in the run.")
+            print(f"Could not send to the Shield ({e}); the next run that reaches it will.")
 
     if args.redo_discs:
         for number, entry in enumerate(todo, start=1):
@@ -778,7 +889,7 @@ def run(args, manifest: dict, manifest_path: Path, covers: Path, state: dict, st
                         a.pop(key, None)
                         if key in answer:
                             a[key] = answer[key]
-            new_files.extend(answer[kind] for kind in ("disc", "label") if answer.get(kind))
+            answer.pop("tidy", None)  # a new disc or label: its pages are checked against it again
             got = ", ".join(f"{kind} ({answer[kind + '_source']})" for kind in ("disc", "label") if answer.get(kind)) or "neither"
             print(f"[{number}/{len(todo)}] {artist} - {title}: {got} - {answer.get('discs_why', '')}")
             state_path.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -809,8 +920,6 @@ def run(args, manifest: dict, manifest_path: Path, covers: Path, state: dict, st
             continue
         state[state_key(entry)] = result
         answered[same_album(entry)] = result
-        new_files.extend(result[kind] for kind in ("back", "disc", "label", "booklet") if result[kind])
-        new_files.extend(result["pages"])
         got = ", ".join(f"{kind} ({result[kind + '_source']}" + (f", turned {result[kind + '_turned']}°" if result.get(kind + "_turned") else "") + ")" for kind in ("back", "disc", "label", "booklet") if result[kind])
         if result["pages"]:
             got = ", ".join(filter(None, [got, f"{len(result['pages'])} pages ({result['pages_source']})"]))

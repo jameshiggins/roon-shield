@@ -123,6 +123,12 @@ object BackCoverService {
         read(disc) to read(booklet)
     }
 
+    /** Whether the PC's picture of that file name has arrived. The list can name a picture
+     *  before it is here (the two are sent separately, and a send can fail part way), and a
+     *  picture that is not here is not one to offer. */
+    fun has(name: String): Boolean =
+        LocalAlbums.file?.parentFile?.let { File(File(it, "backcovers"), name) }?.let { it.length() > 0 } == true
+
     /** One of the PC's pictures by its file name (a booklet page, say), as image bytes. */
     suspend fun picture(name: String): ByteArray? = withContext(Dispatchers.IO) {
         LocalAlbums.file?.parentFile?.let { File(File(it, "backcovers"), name) }?.takeIf { it.length() > 0 }?.let { runCatching { it.readBytes() }.getOrNull() }

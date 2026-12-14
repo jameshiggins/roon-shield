@@ -11,6 +11,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -67,6 +68,9 @@ internal sealed interface Shot {
 /** Room kept under the picture for the arrow that says what ▼ does, and over it for ▲'s. */
 private val GALLERY_ROOM = 30.dp
 private val GALLERY_TOP = 26.dp
+
+/** A hairline round a picture, so that a page as dark as the room it is shown in still has edges. */
+private fun Modifier.pictureEdge() = border(1.dp, Color.White.copy(alpha = 0.14f))
 
 /**
  * The selected record taken off the shelf and looked at: its front cover held up large ([lift]
@@ -136,14 +140,14 @@ internal fun AlbumGallery(
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         when (val shot = shots.getOrNull(i)) {
                             is Shot.Disc -> pictures[i]?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxHeight().aspectRatio(1f)) }
-                            Shot.Back -> if (back != null) Image(back, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxHeight().aspectRatio(1f).background(Color(card)))
-                            is Shot.Label -> pictures[i]?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxHeight().aspectRatio(1f)) }
+                            Shot.Back -> if (back != null) Image(back, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxHeight().aspectRatio(1f).background(Color(card)).pictureEdge())
+                            is Shot.Label -> pictures[i]?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxHeight().aspectRatio(1f).pictureEdge()) }
                             // As tall as the space allows, whatever size the scan is.
                             is Shot.Page -> pictures[i]?.let {
                                 Box(modifier = Modifier.fillMaxHeight().widthIn(max = across), contentAlignment = Alignment.Center) {
                                     Image(
                                         it, contentDescription = null, contentScale = ContentScale.Fit,
-                                        modifier = Modifier.aspectRatio(it.width.toFloat() / it.height.coerceAtLeast(1), matchHeightConstraintsFirst = true),
+                                        modifier = Modifier.aspectRatio(it.width.toFloat() / it.height.coerceAtLeast(1), matchHeightConstraintsFirst = true).pictureEdge(),
                                     )
                                 }
                             }

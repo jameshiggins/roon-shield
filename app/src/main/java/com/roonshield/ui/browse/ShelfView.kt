@@ -370,11 +370,14 @@ internal fun ShelfView(
     // The record's gallery: the whole disc first, if there is a picture of it; its label close
     // up; the booklet's pages and whatever else came inside (or the one picture from inside,
     // failing pages); and last the back. Not the front: that is the picture the gallery is opened from.
+    // Only pictures that are here: one the list names but the PC has yet to send would be an
+    // empty place in the ring.
     val gallery = remember(items, current, back != null) {
         buildList {
-            insideFiles.first?.let { add(Shot.Disc(it)) }
-            labelFile?.let { add(Shot.Label(it)) }
-            if (pageFiles.isNotEmpty()) pageFiles.forEach { add(Shot.Page(it)) } else insideFiles.second?.let { add(Shot.Page(it)) }
+            insideFiles.first?.takeIf(BackCoverService::has)?.let { add(Shot.Disc(it)) }
+            labelFile?.takeIf(BackCoverService::has)?.let { add(Shot.Label(it)) }
+            val pages = pageFiles.filter(BackCoverService::has)
+            if (pages.isNotEmpty()) pages.forEach { add(Shot.Page(it)) } else insideFiles.second?.takeIf(BackCoverService::has)?.let { add(Shot.Page(it)) }
             if (back != null) add(Shot.Back)
         }
     }
